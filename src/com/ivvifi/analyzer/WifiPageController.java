@@ -67,9 +67,11 @@ public class WifiPageController {
 
     // AP Table controls: 0=信号, 1=SSID, 2=AP (strongest per SSID)
     private int apSortMode = 0;
+    private boolean showVendorInApList = false;
     private boolean listShow24 = true, listShow56 = true;
     private Button btnSortRssi, btnSortSsid, btnSortAp;
     private Button btnList24, btnList56;
+    private TextView apHdrCol1Tv;
     private TextView apSummaryTv;
     private LinearLayout apListContainer;
     private TextView apEmptyTv;
@@ -306,9 +308,9 @@ public class WifiPageController {
         btnSortRssi = UiKit.chipButton(ctx, "信号", true);
         btnSortSsid = UiKit.chipButton(ctx, "SSID", false);
         btnSortAp = UiKit.chipButton(ctx, "AP", false);
-        btnSortRssi.setOnClickListener(v -> { apSortMode = 0; updateSortButtons(); renderApList(); });
-        btnSortSsid.setOnClickListener(v -> { apSortMode = 1; updateSortButtons(); renderApList(); });
-        btnSortAp.setOnClickListener(v -> { apSortMode = 2; updateSortButtons(); renderApList(); });
+        btnSortRssi.setOnClickListener(v -> onSortChipClicked(0));
+        btnSortSsid.setOnClickListener(v -> onSortChipClicked(1));
+        btnSortAp.setOnClickListener(v -> onSortChipClicked(2));
         ctrlRow.addView(btnSortRssi);
         ctrlRow.addView(btnSortSsid);
         ctrlRow.addView(btnSortAp);
@@ -364,9 +366,10 @@ public class WifiPageController {
         hdr.setBackgroundColor(UiKit.BG_ELEVATED);
         int p = UiKit.dp(ctx, 5);
         hdr.setPadding(p, p, p, p);
-        hdr.addView(tableCell("SSID / BSSID", 2.15f, Gravity.START, UiKit.TEXT_SUB, 10f, true));
+        apHdrCol1Tv = tableCell("SSID / BSSID", 2.15f, Gravity.START, UiKit.TEXT_SUB, 10f, true);
+        hdr.addView(apHdrCol1Tv);
         hdr.addView(tableCell("信道", 0.65f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("频点", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("频率", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
         hdr.addView(tableCell("RSSI", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
         hdr.addView(tableCell("协议", 1.1f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
         return hdr;
@@ -406,6 +409,19 @@ public class WifiPageController {
         for (int i = 0; i < sub5gBtns.size(); i++) {
             styleToggleBtn(sub5gBtns.get(i), i == activeIdx, UiKit.ACCENT_CYAN);
         }
+    }
+
+    private void onSortChipClicked(int mode) {
+        if (apSortMode == mode) {
+            showVendorInApList = !showVendorInApList;
+            if (apHdrCol1Tv != null) {
+                apHdrCol1Tv.setText(showVendorInApList ? "SSID / 厂商" : "SSID / BSSID");
+            }
+        } else {
+            apSortMode = mode;
+        }
+        updateSortButtons();
+        renderApList();
     }
 
     private void updateSortButtons() {
@@ -497,7 +513,7 @@ public class WifiPageController {
         }
         heatmapView.addSample(s);
         updateHeatmapStatus();
-        Toast.makeText(ctx, s.ssid + " " + s.rssiDbm + " dBm", Toast.LENGTH_SHORT).show();
+        Toast.makeText(ctx, s.ssid + " " + s.rssiDbm + "dBm", Toast.LENGTH_SHORT).show();
     }
 
     private void showTargetApChooser() {
@@ -656,11 +672,11 @@ public class WifiPageController {
         String vendorPart = (c.vendor == null || c.vendor.isEmpty()) ? "" : " · " + c.vendor;
         connKv.set("SSID", c.ssid, UiKit.ACCENT_CYAN);
         connKv.set("BSSID", c.bssid + vendorPart, 0);
-        connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
+        connKv.set("信号", c.rssiDbm + "dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
                 RFMath.wifiRssiColor(c.rssiDbm));
-        connKv.set("信道", c.channel + " · " + c.band + " (" + c.frequencyMHz + " MHz)", 0);
-        connKv.set("频宽", c.channelWidthMHz + " MHz", 0);
-        connKv.set("速率 (TX/RX)", c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + " Mbps", UiKit.ACCENT_GREEN);
+        connKv.set("信道", c.channel + " · " + c.band + " (" + c.frequencyMHz + "MHz)", 0);
+        connKv.set("频宽", c.channelWidthMHz + "MHz", 0);
+        connKv.set("速率 (TX/RX)", c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + "Mbps", UiKit.ACCENT_GREEN);
         connKv.set("标准", c.standard, 0);
         connKv.set("加密", c.security, 0);
         connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
@@ -934,7 +950,9 @@ public class WifiPageController {
         boolean isTracked = ap.bssid != null && trackedBssids.contains(ap.bssid.toUpperCase(Locale.US));
         h.tSsid.setText((ap.isConnected ? "● " : "") + ap.ssid + (isTracked ? " ★" : ""));
         h.tSsid.setTextColor(ap.isConnected ? UiKit.ACCENT_GREEN : UiKit.TEXT_PRIMARY);
-        h.tBssid.setText(ap.bssid);
+        String subLabel = (showVendorInApList && ap.vendor != null && !ap.vendor.isEmpty())
+                ? ap.vendor : ap.bssid;
+        h.tBssid.setText(subLabel);
 
         h.tCh.setText(String.valueOf(ap.channel));
         h.tBw.setText(ap.channelWidthMHz + "M");
@@ -1098,7 +1116,7 @@ public class WifiPageController {
     private void showApDetailDialog(final Models.WifiApInfo ap) {
         int co = countCoChannelAps(ap.channel, ap.band, ap.bssid);
         double estDist = RFMath.estimateDistanceMeters(ap.rssiDbm, ap.frequencyMHz);
-        String vendorText = ap.vendor != null ? ap.vendor : "";
+        String vendorText = (ap.vendor != null && !ap.vendor.isEmpty()) ? ap.vendor : "--";
 
         ScrollView sv = new ScrollView(ctx);
         sv.setBackgroundColor(UiKit.BG_DARK);
@@ -1114,12 +1132,13 @@ public class WifiPageController {
 
         addDetailSectionTitle(box, "射频参数");
         box.addView(UiKit.kvRow(ctx, "信号强度",
-                String.format(Locale.US, "%d dBm · 约 %.1f m", ap.rssiDbm, estDist),
+                String.format(Locale.US, "%ddBm · 约%.1fm", ap.rssiDbm, estDist),
                 RFMath.wifiRssiColor(ap.rssiDbm)));
-        box.addView(UiKit.kvRow(ctx, "频段 / 信道",
-                String.format(Locale.US, "%s · %d (%d MHz)", ap.band, ap.channel, ap.frequencyMHz), 0));
-        box.addView(UiKit.kvRow(ctx, "中心频点 / 频宽",
-                String.format(Locale.US, "%d MHz / %d MHz", ap.centerFreqMHz, ap.channelWidthMHz), 0));
+        box.addView(UiKit.kvRow(ctx, "频段", ap.band, 0));
+        box.addView(UiKit.kvRow(ctx, "信道", String.valueOf(ap.channel), 0));
+        int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
+        box.addView(UiKit.kvRow(ctx, "频率", cf + "MHz", 0));
+        box.addView(UiKit.kvRow(ctx, "频宽", ap.channelWidthMHz + "MHz", 0));
         box.addView(UiKit.kvRow(ctx, "同频干扰", co + " 个同频 AP", co <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR));
 
         addDetailSectionTitle(box, "协议与负载");
@@ -1189,7 +1208,7 @@ public class WifiPageController {
         }
         for (Models.WifiRoamEvent ev : roamEvents) {
             String k = "[" + ev.timeStr + "] " + ev.type;
-            String v = ev.rssiBefore + " -> " + ev.rssiAfter + " dBm";
+            String v = ev.rssiBefore + " -> " + ev.rssiAfter + "dBm";
             roamContainer.addView(UiKit.kvRow(ctx, k, v, UiKit.ACCENT_CYAN));
             TextView d = new TextView(ctx);
             d.setText(ev.detail);

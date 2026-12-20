@@ -449,11 +449,11 @@ public final class RFMath {
     public static String formatTaDistance(String rat, int ta) {
         if (ta == Integer.MAX_VALUE || ta < 0) return "--";
         if ("4G LTE".equals(rat)) {
-            return String.format(Locale.US, "%d (约 %.0f m)", ta, ta * 78.12);
+            return String.format(Locale.US, "%d (约%.0fm)", ta, ta * 78.12);
         } else if ("2G GSM".equals(rat)) {
-            return String.format(Locale.US, "%d (约 %.0f m)", ta, ta * 554.0);
+            return String.format(Locale.US, "%d (约%.0fm)", ta, ta * 554.0);
         } else if ("5G NR".equals(rat)) {
-            return String.format(Locale.US, "%d (约 %.0f m, 30kHz SCS)", ta, ta * 39.06);
+            return String.format(Locale.US, "%d (约%.0fm, 30kHz SCS)", ta, ta * 39.06);
         }
         return String.valueOf(ta);
     }
@@ -639,12 +639,12 @@ public final class RFMath {
     }
 
     public static String formatBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024) return bytes + "B";
         double kb = bytes / 1024.0;
-        if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb);
+        if (kb < 1024) return String.format(Locale.US, "%.1fKB", kb);
         double mb = kb / 1024.0;
-        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb);
-        return String.format(Locale.US, "%.2f GB", mb / 1024.0);
+        if (mb < 1024) return String.format(Locale.US, "%.1fMB", mb);
+        return String.format(Locale.US, "%.2fGB", mb / 1024.0);
     }
 
     public static String gnssCarrierBandLabel(float freqMHz) {

@@ -93,8 +93,8 @@ public final class DeviceCollector {
                 long maxM = max != null ? parseLongSafe(max) / 1000 : -1;
                 String curStr = curM > 0 ? String.format(Locale.US, "%4d", curM) : "  --";
                 String val = maxM > 0
-                        ? String.format(Locale.US, "%s / %4d MHz", curStr, maxM)
-                        : String.format(Locale.US, "%s MHz", curStr);
+                        ? String.format(Locale.US, "%s / %4dMHz", curStr, maxM)
+                        : String.format(Locale.US, "%sMHz", curStr);
                 m.put("核心 " + i, val);
             }
         }
@@ -135,9 +135,9 @@ public final class DeviceCollector {
                 Display d = wm.getDefaultDisplay();
                 if (d != null) refresh = d.getRefreshRate();
             }
-            m.put("分辨率", dm.widthPixels + " × " + dm.heightPixels + " px");
-            m.put("像素密度", dm.densityDpi + " dpi");
-            m.put("刷新率", String.format(Locale.US, "%.0f Hz", refresh));
+            m.put("分辨率", dm.widthPixels + " × " + dm.heightPixels + "px");
+            m.put("像素密度", dm.densityDpi + "dpi");
+            m.put("刷新率", String.format(Locale.US, "%.0fHz", refresh));
         } catch (Throwable ignored) {}
         return m;
     }
@@ -158,15 +158,15 @@ public final class DeviceCollector {
 
                 m.put("电量", pct + "%");
                 m.put("充电状态", mapBatteryStatus(status));
-                m.put("温度", String.format(Locale.US, "%.1f °C", temp / 10.0));
-                m.put("电压", String.format(Locale.US, "%.3f V", volt / 1000.0));
+                m.put("温度", String.format(Locale.US, "%.1f°C", temp / 10.0));
+                m.put("电压", String.format(Locale.US, "%.3fV", volt / 1000.0));
 
                 BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
                 if (bm != null) {
                     int currUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if (currUa != Integer.MIN_VALUE && currUa != 0) {
                         double ma = Math.abs(currUa) > 10000 ? (currUa / 1000.0) : currUa;
-                        m.put("实时电流", String.format(Locale.US, "%+.1f mA", ma));
+                        m.put("实时电流", String.format(Locale.US, "%+.1fmA", ma));
                     }
                 }
                 m.put("健康状态", mapBatteryHealth(health));
@@ -246,7 +246,7 @@ public final class DeviceCollector {
             if (sm == null) return out;
             List<Sensor> list = sm.getSensorList(Sensor.TYPE_ALL);
             for (Sensor s : list) {
-                out.add(String.format(Locale.US, "%s\n  %s · %.2f mA · 量程 %.1f",
+                out.add(String.format(Locale.US, "%s\n  %s · %.2fmA · 量程 %.1f",
                         safeStr(s.getName()), safeStr(s.getVendor()), s.getPower(), s.getMaximumRange()));
             }
         } catch (Throwable t) {

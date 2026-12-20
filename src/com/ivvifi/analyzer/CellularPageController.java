@@ -295,19 +295,19 @@ public class CellularPageController {
         LinearLayout card = UiKit.card(ctx);
         card.addView(UiKit.cardTitle(ctx, "3GPP 频段"));
         String[][] rows = {
-            {"LTE B1 / NR n1",   "FDD  DL 2110-2170 MHz\nUL 1920-1980 MHz"},
-            {"LTE B3 / NR n3",   "FDD  DL 1805-1880 MHz\nUL 1710-1785 MHz"},
-            {"LTE B5 / NR n5",   "FDD  DL 869-894 MHz\nUL 824-849 MHz"},
-            {"LTE B8 / NR n8",   "FDD  DL 925-960 MHz\nUL 880-915 MHz"},
-            {"LTE B28 / NR n28", "FDD  DL 758-803 MHz\nUL 703-748 MHz"},
-            {"LTE B34",          "TDD  2010-2025 MHz"},
-            {"LTE B38 / B41",    "TDD  2570-2620 MHz\n2496-2690 MHz"},
-            {"LTE B39 / B40",    "TDD  1880-1920 MHz\n2300-2400 MHz"},
-            {"NR n41",           "TDD  2496-2690 MHz"},
-            {"NR n78",           "TDD  3300-3800 MHz"},
-            {"NR n77",           "TDD  3300-4200 MHz"},
-            {"NR n79",           "TDD  4400-5000 MHz"},
-            {"NR n257 / n258",   "TDD  26.5-29.5 GHz\n24.25-27.5 GHz"}
+            {"LTE B1 / NR n1",   "FDD  DL 2110-2170MHz\nUL 1920-1980MHz"},
+            {"LTE B3 / NR n3",   "FDD  DL 1805-1880MHz\nUL 1710-1785MHz"},
+            {"LTE B5 / NR n5",   "FDD  DL 869-894MHz\nUL 824-849MHz"},
+            {"LTE B8 / NR n8",   "FDD  DL 925-960MHz\nUL 880-915MHz"},
+            {"LTE B28 / NR n28", "FDD  DL 758-803MHz\nUL 703-748MHz"},
+            {"LTE B34",          "TDD  2010-2025MHz"},
+            {"LTE B38 / B41",    "TDD  2570-2620MHz\n2496-2690MHz"},
+            {"LTE B39 / B40",    "TDD  1880-1920MHz\n2300-2400MHz"},
+            {"NR n41",           "TDD  2496-2690MHz"},
+            {"NR n78",           "TDD  3300-3800MHz"},
+            {"NR n77",           "TDD  3300-4200MHz"},
+            {"NR n79",           "TDD  4400-5000MHz"},
+            {"NR n257 / n258",   "TDD  26.5-29.5GHz\n24.25-27.5GHz"}
         };
         for (String[] r : rows) {
             card.addView(UiKit.kvRow(ctx, r[0], r[1], 0));
@@ -394,8 +394,8 @@ public class CellularPageController {
             return;
         }
 
-        String rsrpStr = isValidDbm(c.rsrp) ? c.rsrp + " dBm" : "--";
-        String sinrStr = isValidSinr(c.sinr) ? c.sinr + " dB" : "--";
+        String rsrpStr = isValidDbm(c.rsrp) ? c.rsrp + "dBm" : "--";
+        String sinrStr = isValidSinr(c.sinr) ? c.sinr + "dB" : "--";
         kpiRsrp.update(rsrpStr, RFMath.rsrpColor(c.rsrp));
         kpiSinr.update(sinrStr, RFMath.sinrColor(c.sinr));
         kpiBand.update(c.band + " " + c.duplex, UiKit.ACCENT_CYAN);
@@ -408,8 +408,8 @@ public class CellularPageController {
         putKv(servingKv, usedKeys, "数据状态", s.dataStateStr, 0);
         putKv(servingKv, usedKeys, "频段", c.band + " (" + c.duplex + ")", 0);
         putKv(servingKv, usedKeys, "ARFCN", c.arfcn >= 0 ? String.valueOf(c.arfcn) : "--", 0);
-        putKv(servingKv, usedKeys, "下行频率", c.dlFreqMHz > 0 ? String.format(Locale.US, "%.1f MHz", c.dlFreqMHz) : "--", 0);
-        putKv(servingKv, usedKeys, "上行频率", c.ulFreqMHz > 0 ? String.format(Locale.US, "%.1f MHz", c.ulFreqMHz) : "--", 0);
+        putKv(servingKv, usedKeys, "下行频率", c.dlFreqMHz > 0 ? String.format(Locale.US, "%.1fMHz", c.dlFreqMHz) : "--", 0);
+        putKv(servingKv, usedKeys, "上行频率", c.ulFreqMHz > 0 ? String.format(Locale.US, "%.1fMHz", c.ulFreqMHz) : "--", 0);
         putKv(servingKv, usedKeys, "PCI", c.pci >= 0 ? String.valueOf(c.pci) : "--", 0);
         putKv(servingKv, usedKeys, "TAC", c.tac >= 0 ? String.valueOf(c.tac) : "--", 0);
 
@@ -427,11 +427,11 @@ public class CellularPageController {
             putKv(servingKv, usedKeys, "Cell ID", c.cellId >= 0 ? String.valueOf(c.cellId) : "--", 0);
         }
 
-        String bwStr = c.bandwidthKhz > 0 ? String.format(Locale.US, "%.1f MHz", c.bandwidthKhz / 1000.0) : "--";
+        String bwStr = c.bandwidthKhz > 0 ? String.format(Locale.US, "%.1fMHz", c.bandwidthKhz / 1000.0) : "--";
         if (s.caBandwidths != null && !s.caBandwidths.isEmpty()) bwStr = s.caBandwidths;
         putKv(servingKv, usedKeys, "带宽", bwStr, 0);
         putKv(servingKv, usedKeys, "RSRP", rsrpStr, RFMath.rsrpColor(c.rsrp));
-        putKv(servingKv, usedKeys, "RSRQ", isValidRsrq(c.rsrq) ? c.rsrq + " dB" : "--", 0);
+        putKv(servingKv, usedKeys, "RSRQ", isValidRsrq(c.rsrq) ? c.rsrq + "dB" : "--", 0);
         putKv(servingKv, usedKeys, "SINR", sinrStr, RFMath.sinrColor(c.sinr));
         putKv(servingKv, usedKeys, "CQI", c.cqi != Integer.MAX_VALUE && c.cqi >= 0 ? String.valueOf(c.cqi) : "--", 0);
         putKv(servingKv, usedKeys, "TA", RFMath.formatTaDistance(c.rat, c.timingAdvance), 0);
@@ -442,15 +442,15 @@ public class CellularPageController {
             nrScgCard.setVisibility(View.VISIBLE);
             nrScgKv.set("频段", n.band + " (" + n.duplex + ")", 0xFFA855F7);
             nrScgKv.set("NR-ARFCN", n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--", 0);
-            nrScgKv.set("下行频率", n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2f MHz", n.dlFreqMHz) : "--", 0);
+            nrScgKv.set("下行频率", n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2fMHz", n.dlFreqMHz) : "--", 0);
             nrScgKv.set("PCI", n.pci >= 0 ? String.valueOf(n.pci) : "--", 0);
             nrScgKv.set("TAC", n.tac >= 0 ? String.valueOf(n.tac) : "--", 0);
             nrScgKv.set("5G NCI", n.cellId >= 0 ? String.format(Locale.US, "%d\n0x%09X", n.cellId, n.cellId) : "--", 0);
             nrScgKv.set("gNB (24/12)", n.cellId >= 0 ? (((n.cellId >> 12) & 0xFFFFFFL) + " / " + (n.cellId & 0xFFFL)) : "--", 0);
-            nrScgKv.set("SS-RSRP", isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--", RFMath.rsrpColor(n.rsrp));
-            nrScgKv.set("SS-RSRQ", isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--", 0);
-            nrScgKv.set("SS-SINR", isValidSinr(n.sinr) ? n.sinr + " dB" : "--", RFMath.sinrColor(n.sinr));
-            nrScgKv.set("CSI-RSRP", isValidDbm(n.csiRsrp) ? n.csiRsrp + " dBm" : "--", 0);
+            nrScgKv.set("SS-RSRP", isValidDbm(n.rsrp) ? n.rsrp + "dBm" : "--", RFMath.rsrpColor(n.rsrp));
+            nrScgKv.set("SS-RSRQ", isValidRsrq(n.rsrq) ? n.rsrq + "dB" : "--", 0);
+            nrScgKv.set("SS-SINR", isValidSinr(n.sinr) ? n.sinr + "dB" : "--", RFMath.sinrColor(n.sinr));
+            nrScgKv.set("CSI-RSRP", isValidDbm(n.csiRsrp) ? n.csiRsrp + "dBm" : "--", 0);
         } else {
             nrScgCard.setVisibility(View.GONE);
         }
@@ -500,7 +500,7 @@ public class CellularPageController {
             h.tSub.setText(String.format(Locale.US, "PCI %s · ARFCN %s",
                     n.pci >= 0 ? String.valueOf(n.pci) : "--",
                     n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--"));
-            h.tRsrp.setText(isValidDbm(n.rsrp) ? (n.rsrp + " dBm") : "--");
+            h.tRsrp.setText(isValidDbm(n.rsrp) ? (n.rsrp + "dBm") : "--");
             h.tRsrp.setTextColor(RFMath.rsrpColor(n.rsrp));
         }
         for (int i = limit; i < neighborRowPool.size(); i++) {
@@ -552,13 +552,13 @@ public class CellularPageController {
             sb.append("制式: ").append(n.rat).append(freqTag.isEmpty() ? "" : " " + freqTag).append('\n');
             sb.append("频段: ").append(n.band).append(" (").append(n.duplex).append(")\n");
             sb.append("ARFCN: ").append(n.arfcn >= 0 ? n.arfcn : "--").append('\n');
-            sb.append("下行频率: ").append(n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2f MHz", n.dlFreqMHz) : "--").append('\n');
+            sb.append("下行频率: ").append(n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2fMHz", n.dlFreqMHz) : "--").append('\n');
             sb.append("PCI: ").append(n.pci >= 0 ? n.pci : "--").append('\n');
             sb.append("TAC: ").append(n.tac >= 0 ? n.tac : "--").append('\n');
             sb.append("Cell ID: ").append(n.cellId >= 0 ? n.cellId : "--").append('\n');
-            sb.append("RSRP: ").append(isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--").append('\n');
-            sb.append("RSRQ: ").append(isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--").append('\n');
-            sb.append("SINR: ").append(isValidSinr(n.sinr) ? n.sinr + " dB" : "--");
+            sb.append("RSRP: ").append(isValidDbm(n.rsrp) ? n.rsrp + "dBm" : "--").append('\n');
+            sb.append("RSRQ: ").append(isValidRsrq(n.rsrq) ? n.rsrq + "dB" : "--").append('\n');
+            sb.append("SINR: ").append(isValidSinr(n.sinr) ? n.sinr + "dB" : "--");
             UiKit.showDetailDialog(ctx, "邻区详情", sb.toString());
         });
         return h;

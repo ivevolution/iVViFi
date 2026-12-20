@@ -144,7 +144,7 @@ public class ToolsPageController {
                 double f = Double.parseDouble(etFreq.getText().toString().trim());
                 double wl = RFMath.wavelengthCm(f);
                 out1.setText(String.format(Locale.US,
-                        "FSPL: %.2f dB\n第 1 菲涅尔半径: %.2f m\n波长 λ: %.2f cm\n半波 λ/2: %.2f cm",
+                        "FSPL: %.2fdB\n第 1 菲涅尔半径: %.2fm\n波长 λ: %.2fcm\n半波 λ/2: %.2fcm",
                         RFMath.fsplDb(d, f), RFMath.fresnelRadiusM(d, f), wl, wl / 2.0));
             } catch (Throwable t) {
                 out1.setText("请输入有效数值");
@@ -169,7 +169,7 @@ public class ToolsPageController {
                 double dbm = Double.parseDouble(etDbm.getText().toString().trim());
                 double mw = RFMath.dbmToMw(dbm);
                 out2.setText(String.format(Locale.US,
-                        "毫瓦: %.6g mW\n瓦特: %.6g W\n50Ω Vrms: %.6g V",
+                        "毫瓦: %.6gmW\n瓦特: %.6gW\n50Ω Vrms: %.6gV",
                         mw, mw / 1000.0, RFMath.dbmToVrms50(dbm)));
             } catch (Throwable t) {
                 out2.setText("请输入有效 dBm 数值");
@@ -195,7 +195,7 @@ public class ToolsPageController {
                 int n = Integer.parseInt(etArfcn.getText().toString().trim());
                 RFMath.BandFreq bf = RFMath.lteEarfcnToBandFreq(n);
                 out3.setText(String.format(Locale.US,
-                        "制式: 4G LTE %s (%s)\n下行: %.1f MHz\n上行: %.1f MHz",
+                        "制式: 4G LTE %s (%s)\n下行: %.1fMHz\n上行: %.1fMHz",
                         bf.band, bf.duplex, bf.dlFreqMHz, bf.ulFreqMHz));
             } catch (Throwable t) {
                 out3.setText("请输入有效整数");
@@ -206,7 +206,7 @@ public class ToolsPageController {
                 int n = Integer.parseInt(etArfcn.getText().toString().trim());
                 RFMath.BandFreq bf = RFMath.nrArfcnToBandFreq(n, "46000");
                 out3.setText(String.format(Locale.US,
-                        "制式: 5G NR %s (%s)\n下行: %.2f MHz\n上行: %.2f MHz",
+                        "制式: 5G NR %s (%s)\n下行: %.2fMHz\n上行: %.2fMHz",
                         bf.band, bf.duplex, bf.dlFreqMHz, bf.ulFreqMHz));
             } catch (Throwable t) {
                 out3.setText("请输入有效整数");
@@ -286,7 +286,7 @@ public class ToolsPageController {
                     double lon2 = Double.parseDouble(p2[1].trim());
                     double dist = RFMath.haversineMeters(lat1, lon1, lat2, lon2);
                     double brg = RFMath.initialBearingDeg(lat1, lon1, lat2, lon2);
-                    sb.append(String.format(Locale.US, "\n距离: %.1f m (%.3f km)\n方位: %.1f° (%s)",
+                    sb.append(String.format(Locale.US, "\n距离: %.1fm (%.3fkm)\n方位: %.1f° (%s)",
                             dist, dist / 1000.0, brg, RFMath.bearingToCardinal((float) brg)));
                 }
                 out3.setText(sb.toString());

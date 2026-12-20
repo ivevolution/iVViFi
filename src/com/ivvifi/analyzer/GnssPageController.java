@@ -571,12 +571,12 @@ public class GnssPageController implements LocationListener, SensorEventListener
             fixKv.set("度分秒", RFMath.formatDms(g.latitude, true) + "\n" + RFMath.formatDms(g.longitude, false), 0);
             fixKv.set("GCJ-02", String.format(Locale.US, "%.6f\n%.6f", gcj[0], gcj[1]), 0);
             fixKv.set("BD-09", String.format(Locale.US, "%.6f\n%.6f", bd[0], bd[1]), 0);
-            fixKv.set("水平精度", String.format(Locale.US, "±%.1f m", g.accuracyM),
+            fixKv.set("水平精度", String.format(Locale.US, "±%.1fm", g.accuracyM),
                     g.accuracyM <= 10f ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_FAIR);
             fixKv.set("垂直精度", g.verticalAccuracyM > 0f
-                    ? String.format(Locale.US, "±%.1f m", g.verticalAccuracyM) : "--", 0);
-            fixKv.set("海拔", String.format(Locale.US, "%.1f m", g.altitudeM), 0);
-            fixKv.set("速度", String.format(Locale.US, "%.1f km/h\n%.2f m/s", g.speedMps * 3.6f, g.speedMps), 0);
+                    ? String.format(Locale.US, "±%.1fm", g.verticalAccuracyM) : "--", 0);
+            fixKv.set("海拔", String.format(Locale.US, "%.1fm", g.altitudeM), 0);
+            fixKv.set("速度", String.format(Locale.US, "%.1fkm/h\n%.2fm/s", g.speedMps * 3.6f, g.speedMps), 0);
             fixKv.set("航向", g.speedMps > 0.3f
                     ? String.format(Locale.US, "%.1f° (%s)", g.bearingDeg, RFMath.bearingToCardinal(g.bearingDeg)) : "--", 0);
         } else {
@@ -653,10 +653,10 @@ public class GnssPageController implements LocationListener, SensorEventListener
             Models.GnssSatInfo s = h.boundSat;
             if (s == null) return;
             String freqStr = s.carrierFreqMHz > 0f
-                    ? String.format(Locale.US, "%.2f MHz (%s)", s.carrierFreqMHz, RFMath.gnssCarrierBandLabel(s.carrierFreqMHz))
+                    ? String.format(Locale.US, "%.2fMHz (%s)", s.carrierFreqMHz, RFMath.gnssCarrierBandLabel(s.carrierFreqMHz))
                     : "--";
             String detail = String.format(Locale.US,
-                    "星座: %s\n编号 (SVID): %d\n参与解算: %s\n载噪比: %.1f dB-Hz\n" +
+                    "星座: %s\n编号 (SVID): %d\n参与解算: %s\n载噪比: %.1fdB-Hz\n" +
                     "仰角: %.1f°\n方位角: %.1f°\n载波频点: %s\n星历 / 历书: %s / %s",
                     s.constellationName, s.svid, s.usedInFix ? "是" : "否", s.cn0DbHz,
                     s.elevationDeg, s.azimuthDeg, freqStr,

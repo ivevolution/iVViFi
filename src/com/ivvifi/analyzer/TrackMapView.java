@@ -159,8 +159,8 @@ public class TrackMapView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFFE2E8F0);
         String distStr = totalDistM >= 1000
-                ? String.format(Locale.US, "%.2f km", totalDistM / 1000.0)
-                : String.format(Locale.US, "%.0f m", totalDistM);
+                ? String.format(Locale.US, "%.2fkm", totalDistM / 1000.0)
+                : String.format(Locale.US, "%.0fm", totalDistM);
         canvas.drawText("点数: " + n + " | 累计里程: " + distStr + " (1:1投影)", 10 * d, 15 * d, textPaint);
     }
 

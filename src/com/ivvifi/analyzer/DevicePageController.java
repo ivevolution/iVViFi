@@ -326,13 +326,13 @@ public class DevicePageController implements SensorEventListener {
         if (activeSubTab != 2) return;
 
         if (hasAccel) {
-            liveSensorKv.set("加速度 X", String.format(Locale.US, "%+7.2f m/s²", lastAccel[0]), 0);
-            liveSensorKv.set("加速度 Y", String.format(Locale.US, "%+7.2f m/s²", lastAccel[1]), 0);
-            liveSensorKv.set("加速度 Z", String.format(Locale.US, "%+7.2f m/s²", lastAccel[2]), 0);
+            liveSensorKv.set("加速度 X", String.format(Locale.US, "%+7.2fm/s²", lastAccel[0]), 0);
+            liveSensorKv.set("加速度 Y", String.format(Locale.US, "%+7.2fm/s²", lastAccel[1]), 0);
+            liveSensorKv.set("加速度 Z", String.format(Locale.US, "%+7.2fm/s²", lastAccel[2]), 0);
         }
         if (hasMag) {
             double magTotal = Math.sqrt(lastMag[0] * lastMag[0] + lastMag[1] * lastMag[1] + lastMag[2] * lastMag[2]);
-            liveSensorKv.set("磁场强度", String.format(Locale.US, "%6.1f µT", magTotal), 0);
+            liveSensorKv.set("磁场强度", String.format(Locale.US, "%6.1fµT", magTotal), 0);
         }
         if (hasAccel && hasMag) {
             float[] R = new float[9];
@@ -346,9 +346,9 @@ public class DevicePageController implements SensorEventListener {
             }
         }
         if (type == Sensor.TYPE_PRESSURE && event.values.length > 0) {
-            liveSensorKv.set("大气压", String.format(Locale.US, "%.2f hPa", event.values[0]), 0);
+            liveSensorKv.set("大气压", String.format(Locale.US, "%.2fhPa", event.values[0]), 0);
         } else if (type == Sensor.TYPE_LIGHT && event.values.length > 0) {
-            liveSensorKv.set("环境光照", String.format(Locale.US, "%.1f lux", event.values[0]), 0);
+            liveSensorKv.set("环境光照", String.format(Locale.US, "%.1flux", event.values[0]), 0);
         }
     }
 
