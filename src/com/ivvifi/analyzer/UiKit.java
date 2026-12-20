@@ -87,15 +87,18 @@ public final class UiKit {
         k.setText(key);
         k.setTextColor(TEXT_SUB);
         k.setTextSize(12f);
-        k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        k.setSingleLine(true);
+        k.setEllipsize(TextUtils.TruncateAt.END);
+        k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f));
 
         TextView v = new TextView(ctx);
         v.setText(value != null ? value : "--");
         v.setTextColor(valueColor != 0 ? valueColor : TEXT_PRIMARY);
         v.setTextSize(12f);
         v.setTypeface(Typeface.MONOSPACE);
+        v.setLineSpacing(dp(ctx, 2), 1.0f);
         v.setGravity(Gravity.END);
-        v.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        v.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.48f));
 
         row.addView(k);
         row.addView(v);
@@ -186,15 +189,18 @@ public final class UiKit {
                 k.setText(key);
                 k.setTextColor(TEXT_SUB);
                 k.setTextSize(12f);
-                k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+                k.setSingleLine(true);
+                k.setEllipsize(TextUtils.TruncateAt.END);
+                k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f));
 
                 tv = new TextView(ctx);
                 tv.setText(safe);
                 tv.setTextColor(color);
                 tv.setTextSize(12f);
                 tv.setTypeface(Typeface.MONOSPACE);
+                tv.setLineSpacing(dp(ctx, 2), 1.0f);
                 tv.setGravity(Gravity.END);
-                tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+                tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.48f));
 
                 row.addView(k);
                 row.addView(tv);
@@ -473,6 +479,107 @@ public final class UiKit {
                 }
             }
             return false;
+        }
+    }
+
+    public static final class CardOrderHelper {
+        private static final String PREFS = "ivvifi_card_order";
+        private final Context ctx;
+        private final String pageKey;
+        private final LinearLayout container;
+        private final java.util.List<String> defaultIds = new java.util.ArrayList<>();
+        private final java.util.List<String> currentIds = new java.util.ArrayList<>();
+        private final java.util.Map<String, View> viewMap = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, String> titleMap = new java.util.LinkedHashMap<>();
+
+        public CardOrderHelper(Context ctx, String pageKey, LinearLayout container) {
+            this.ctx = ctx;
+            this.pageKey = pageKey;
+            this.container = container;
+        }
+
+        public void register(final String id, final String title, View cardView) {
+            defaultIds.add(id);
+            currentIds.add(id);
+            viewMap.put(id, cardView);
+            titleMap.put(id, title);
+            cardView.setLongClickable(true);
+            cardView.setOnLongClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                showMoveDialog(id, title);
+                return true;
+            });
+        }
+
+        public void applySavedOrder() {
+            if (defaultIds.size() < 2) return;
+            String saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(pageKey, "");
+            if (saved != null && !saved.isEmpty()) {
+                java.util.List<String> parsed = new java.util.ArrayList<>();
+                for (String part : saved.split(",")) {
+                    if (viewMap.containsKey(part) && !parsed.contains(part)) parsed.add(part);
+                }
+                for (String id : defaultIds) {
+                    if (!parsed.contains(id)) parsed.add(id);
+                }
+                currentIds.clear();
+                currentIds.addAll(parsed);
+            }
+            applyLayout();
+        }
+
+        private void applyLayout() {
+            for (String id : currentIds) {
+                View v = viewMap.get(id);
+                if (v != null && v.getParent() == container) container.removeView(v);
+            }
+            for (String id : currentIds) {
+                View v = viewMap.get(id);
+                if (v != null) container.addView(v);
+            }
+        }
+
+        private void saveOrder() {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < currentIds.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(currentIds.get(i));
+            }
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(pageKey, sb.toString()).apply();
+        }
+
+        private void showMoveDialog(final String id, String title) {
+            final int idx = currentIds.indexOf(id);
+            if (idx < 0 || currentIds.size() < 2) return;
+            final java.util.List<String> opts = new java.util.ArrayList<>();
+            if (idx > 0) opts.add("上移一位");
+            if (idx < currentIds.size() - 1) opts.add("下移一位");
+            if (idx > 0) opts.add("置顶");
+            if (idx < currentIds.size() - 1) opts.add("置底");
+            opts.add("恢复默认顺序");
+            new android.app.AlertDialog.Builder(ctx)
+                    .setTitle("调整位置 · " + title)
+                    .setItems(opts.toArray(new String[0]), (d, which) -> {
+                        String act = opts.get(which);
+                        if ("上移一位".equals(act) && idx > 0) {
+                            java.util.Collections.swap(currentIds, idx, idx - 1);
+                        } else if ("下移一位".equals(act) && idx < currentIds.size() - 1) {
+                            java.util.Collections.swap(currentIds, idx, idx + 1);
+                        } else if ("置顶".equals(act)) {
+                            currentIds.remove(idx);
+                            currentIds.add(0, id);
+                        } else if ("置底".equals(act)) {
+                            currentIds.remove(idx);
+                            currentIds.add(id);
+                        } else if ("恢复默认顺序".equals(act)) {
+                            currentIds.clear();
+                            currentIds.addAll(defaultIds);
+                        }
+                        applyLayout();
+                        saveOrder();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
         }
     }
 }

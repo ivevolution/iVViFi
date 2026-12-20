@@ -59,7 +59,6 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private OnNmeaMessageListener nmeaListener;
     private boolean gnssRegistered = false;
 
-    // Compass (朝向) sensor state
     private boolean compassRegistered = false;
     private final float[] accelVals = new float[3];
     private final float[] magVals = new float[3];
@@ -79,6 +78,18 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private GnssSnrBarView snrBarView;
     private TextView satSummaryTv;
     private LinearLayout satListContainer;
+    private TextView satEmptyTv;
+    private final List<SatRowHolder> satRowPool = new ArrayList<>();
+
+    private static final class SatRowHolder {
+        final LinearLayout row;
+        final TextView tName, tBand, tCn0, tAng, tFlag;
+        Models.GnssSatInfo boundSat;
+
+        SatRowHolder(LinearLayout row, TextView tName, TextView tBand, TextView tCn0, TextView tAng, TextView tFlag) {
+            this.row = row; this.tName = tName; this.tBand = tBand; this.tCn0 = tCn0; this.tAng = tAng; this.tFlag = tFlag;
+        }
+    }
     private Button trackToggleBtn;
     private TrackMapView trackMapView;
     private TextView nmeaLogTv;
@@ -214,7 +225,6 @@ public class GnssPageController implements LocationListener, SensorEventListener
                             if (s.usedInFix) used++;
                             list.add(s);
                         }
-                        // Sort: used in fix first, then C/N0 descending
                         Collections.sort(list, (a, b) -> {
                             if (a.usedInFix != b.usedInFix) return a.usedInFix ? -1 : 1;
                             return Float.compare(b.cn0DbHz, a.cn0DbHz);
@@ -354,6 +364,12 @@ public class GnssPageController implements LocationListener, SensorEventListener
         fixCard.addView(tbl);
         fixKv = new UiKit.KvTableHelper(ctx, tbl);
         ll.addView(fixCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "gnss_fix", ll);
+        order.register("sky", "天空图", skyCard);
+        order.register("fix", "位置信息", fixCard);
+        order.applySavedOrder();
+
         renderSkyplotAndFix();
         return ll;
     }
@@ -388,8 +404,21 @@ public class GnssPageController implements LocationListener, SensorEventListener
 
         satListContainer = new LinearLayout(ctx);
         satListContainer.setOrientation(LinearLayout.VERTICAL);
+        satEmptyTv = new TextView(ctx);
+        satEmptyTv.setText("暂无可见卫星");
+        satEmptyTv.setTextColor(UiKit.TEXT_SUB);
+        satEmptyTv.setTextSize(11.5f);
+        satEmptyTv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
+        satEmptyTv.setVisibility(View.GONE);
+        satListContainer.addView(satEmptyTv);
         listCard.addView(satListContainer);
         ll.addView(listCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "gnss_sat", ll);
+        order.register("snr", "载噪比", barCard);
+        order.register("list", "卫星列表", listCard);
+        order.applySavedOrder();
+
         return ll;
     }
 
@@ -538,14 +567,16 @@ public class GnssPageController implements LocationListener, SensorEventListener
         if (g.hasFix) {
             double[] gcj = RFMath.wgs84ToGcj02(g.latitude, g.longitude);
             double[] bd = RFMath.gcj02ToBd09(gcj[0], gcj[1]);
-            fixKv.set("WGS-84", String.format(Locale.US, "%.6f, %.6f", g.latitude, g.longitude), UiKit.ACCENT_CYAN);
-            fixKv.set("度分秒", RFMath.formatDms(g.latitude, true) + " " + RFMath.formatDms(g.longitude, false), 0);
-            fixKv.set("GCJ-02", String.format(Locale.US, "%.6f, %.6f", gcj[0], gcj[1]), 0);
-            fixKv.set("BD-09", String.format(Locale.US, "%.6f, %.6f", bd[0], bd[1]), 0);
-            fixKv.set("精度 (水平/垂直)", String.format(Locale.US, "±%.1f m / ±%.1f m", g.accuracyM, g.verticalAccuracyM),
+            fixKv.set("WGS-84", String.format(Locale.US, "%.6f\n%.6f", g.latitude, g.longitude), UiKit.ACCENT_CYAN);
+            fixKv.set("度分秒", RFMath.formatDms(g.latitude, true) + "\n" + RFMath.formatDms(g.longitude, false), 0);
+            fixKv.set("GCJ-02", String.format(Locale.US, "%.6f\n%.6f", gcj[0], gcj[1]), 0);
+            fixKv.set("BD-09", String.format(Locale.US, "%.6f\n%.6f", bd[0], bd[1]), 0);
+            fixKv.set("水平精度", String.format(Locale.US, "±%.1f m", g.accuracyM),
                     g.accuracyM <= 10f ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_FAIR);
+            fixKv.set("垂直精度", g.verticalAccuracyM > 0f
+                    ? String.format(Locale.US, "±%.1f m", g.verticalAccuracyM) : "--", 0);
             fixKv.set("海拔", String.format(Locale.US, "%.1f m", g.altitudeM), 0);
-            fixKv.set("速度", String.format(Locale.US, "%.1f km/h (%.2f m/s)", g.speedMps * 3.6f, g.speedMps), 0);
+            fixKv.set("速度", String.format(Locale.US, "%.1f km/h\n%.2f m/s", g.speedMps * 3.6f, g.speedMps), 0);
             fixKv.set("航向", g.speedMps > 0.3f
                     ? String.format(Locale.US, "%.1f° (%s)", g.bearingDeg, RFMath.bearingToCardinal(g.bearingDeg)) : "--", 0);
         } else {
@@ -556,10 +587,10 @@ public class GnssPageController implements LocationListener, SensorEventListener
         }
         updateHeadingRow();
         fixKv.set("DOP (P/H/V)", g.pdop + " / " + g.hdop + " / " + g.vdop, 0);
-        fixKv.set("定位源", g.provider, 0);
+        fixKv.set("定位源", g.provider != null && !g.provider.isEmpty() ? g.provider : "--", 0);
         if (g.hasFix) {
             fixKv.hideUnused("卫星 (用/见)", "WGS-84", "度分秒", "GCJ-02", "BD-09",
-                    "精度 (水平/垂直)", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "定位源");
+                    "水平精度", "垂直精度", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "定位源");
         } else {
             fixKv.hideUnused("卫星 (用/见)", "定位状态", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "定位源");
         }
@@ -567,50 +598,93 @@ public class GnssPageController implements LocationListener, SensorEventListener
 
     private void renderSatellites() {
         snrBarView.setSatellites(latestGnss.satellites);
-        satListContainer.removeAllViews();
         satSummaryTv.setText(latestGnss.satUsed + "/" + latestGnss.satVisible);
         if (latestGnss.satellites.isEmpty()) {
-            TextView tv = new TextView(ctx);
-            tv.setText("暂无可见卫星");
-            tv.setTextColor(UiKit.TEXT_SUB);
-            tv.setTextSize(11.5f);
-            tv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
-            satListContainer.addView(tv);
+            satEmptyTv.setVisibility(View.VISIBLE);
+            for (int i = 0; i < satRowPool.size(); i++) {
+                SatRowHolder h = satRowPool.get(i);
+                h.boundSat = null;
+                h.row.setVisibility(View.GONE);
+            }
             return;
         }
+        satEmptyTv.setVisibility(View.GONE);
         int limit = Math.min(48, latestGnss.satellites.size());
+        for (int i = 0; i < limit; i++) {
+            Models.GnssSatInfo s = latestGnss.satellites.get(i);
+            SatRowHolder h;
+            if (i < satRowPool.size()) {
+                h = satRowPool.get(i);
+            } else {
+                h = createSatRowHolder();
+                satRowPool.add(h);
+                satListContainer.addView(h.row);
+            }
+            bindSatRow(h, s, i);
+        }
+        for (int i = limit; i < satRowPool.size(); i++) {
+            SatRowHolder h = satRowPool.get(i);
+            h.boundSat = null;
+            h.row.setVisibility(View.GONE);
+        }
+    }
+
+    private SatRowHolder createSatRowHolder() {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
         int ph = UiKit.dp(ctx, 5);
         int pv = UiKit.dp(ctx, 4);
-        for (int i = 0; i < limit; i++) {
-            final Models.GnssSatInfo s = latestGnss.satellites.get(i);
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(ph, pv, ph, pv);
-            row.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+        row.setPadding(ph, pv, ph, pv);
 
-            int constCol = GnssSkyplotView.constellationColor(s.constellationType);
-            int snrCol = s.cn0DbHz >= 35 ? RFMath.COLOR_EXCELLENT
-                    : (s.cn0DbHz >= 25 ? UiKit.ACCENT_CYAN : (s.cn0DbHz >= 15 ? RFMath.COLOR_FAIR : RFMath.COLOR_POOR));
+        TextView tName = satCell("", 1.3f, Gravity.START, UiKit.TEXT_PRIMARY, 11f, true);
+        TextView tBand = satCell("", 1.0f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, false);
+        TextView tCn0 = satCell("", 0.75f, Gravity.END, UiKit.TEXT_PRIMARY, 11f, true);
+        TextView tAng = satCell("", 1.15f, Gravity.END, UiKit.TEXT_PRIMARY, 10f, false);
+        TextView tFlag = satCell("", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10.5f, false);
+        row.addView(tName);
+        row.addView(tBand);
+        row.addView(tCn0);
+        row.addView(tAng);
+        row.addView(tFlag);
 
-            row.addView(satCell(s.constellationName + " #" + s.svid, 1.3f, Gravity.START, constCol, 11f, true));
-            row.addView(satCell(RFMath.gnssCarrierBandLabel(s.carrierFreqMHz), 1.0f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, false));
-            row.addView(satCell(String.format(Locale.US, "%.1f", s.cn0DbHz), 0.75f, Gravity.END, snrCol, 11f, true));
-            row.addView(satCell(String.format(Locale.US, "%2.0f°/%3.0f°", s.elevationDeg, s.azimuthDeg), 1.15f, Gravity.END, UiKit.TEXT_PRIMARY, 10f, false));
-            String flag = (s.usedInFix ? "●" : "○") + (s.hasEphemeris ? "E" : "") + (s.hasAlmanac ? "A" : "");
-            row.addView(satCell(flag, 0.65f, Gravity.END, s.usedInFix ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB, 10.5f, s.usedInFix));
+        final SatRowHolder h = new SatRowHolder(row, tName, tBand, tCn0, tAng, tFlag);
+        row.setOnClickListener(vw -> {
+            Models.GnssSatInfo s = h.boundSat;
+            if (s == null) return;
+            String freqStr = s.carrierFreqMHz > 0f
+                    ? String.format(Locale.US, "%.2f MHz (%s)", s.carrierFreqMHz, RFMath.gnssCarrierBandLabel(s.carrierFreqMHz))
+                    : "--";
+            String detail = String.format(Locale.US,
+                    "星座: %s\n编号 (SVID): %d\n参与解算: %s\n载噪比: %.1f dB-Hz\n" +
+                    "仰角: %.1f°\n方位角: %.1f°\n载波频点: %s\n星历 / 历书: %s / %s",
+                    s.constellationName, s.svid, s.usedInFix ? "是" : "否", s.cn0DbHz,
+                    s.elevationDeg, s.azimuthDeg, freqStr,
+                    s.hasEphemeris ? "有" : "无", s.hasAlmanac ? "有" : "无");
+            UiKit.showDetailDialog(ctx, "卫星详情", detail);
+        });
+        return h;
+    }
 
-            row.setOnClickListener(vw -> {
-                String detail = String.format(Locale.US,
-                        "星座: %s\n编号 (SVID): %d\n参与解算: %s\n载噪比 (C/N0): %.1f dB-Hz\n" +
-                        "仰角 / 方位角: %.1f° / %.1f°\n载波频点: %.2f MHz (%s)\n星历 / 历书: %s / %s",
-                        s.constellationName, s.svid, s.usedInFix ? "是" : "否", s.cn0DbHz,
-                        s.elevationDeg, s.azimuthDeg, s.carrierFreqMHz, RFMath.gnssCarrierBandLabel(s.carrierFreqMHz),
-                        s.hasEphemeris ? "有" : "无", s.hasAlmanac ? "有" : "无");
-                UiKit.showDetailDialog(ctx, "卫星详情", detail);
-            });
-            satListContainer.addView(row);
-        }
+    private void bindSatRow(SatRowHolder h, Models.GnssSatInfo s, int idx) {
+        h.boundSat = s;
+        h.row.setVisibility(View.VISIBLE);
+        h.row.setBackgroundColor((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+
+        int constCol = GnssSkyplotView.constellationColor(s.constellationType);
+        int snrCol = s.cn0DbHz >= 35 ? RFMath.COLOR_EXCELLENT
+                : (s.cn0DbHz >= 25 ? UiKit.ACCENT_CYAN : (s.cn0DbHz >= 15 ? RFMath.COLOR_FAIR : RFMath.COLOR_POOR));
+
+        h.tName.setText(s.constellationName + " #" + s.svid);
+        h.tName.setTextColor(constCol);
+        h.tBand.setText(RFMath.gnssCarrierBandLabel(s.carrierFreqMHz));
+        h.tCn0.setText(String.format(Locale.US, "%.1f", s.cn0DbHz));
+        h.tCn0.setTextColor(snrCol);
+        h.tAng.setText(String.format(Locale.US, "%2.0f°/%3.0f°", s.elevationDeg, s.azimuthDeg));
+        String flag = (s.usedInFix ? "●" : "○") + (s.hasEphemeris ? "E" : "") + (s.hasAlmanac ? "A" : "");
+        h.tFlag.setText(flag);
+        h.tFlag.setTextColor(s.usedInFix ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB);
+        h.tFlag.setTypeface(Typeface.MONOSPACE, s.usedInFix ? Typeface.BOLD : Typeface.NORMAL);
     }
 
     private void renderNmea() {

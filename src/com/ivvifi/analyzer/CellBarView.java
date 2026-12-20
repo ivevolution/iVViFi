@@ -19,6 +19,9 @@ public class CellBarView extends View {
     private Models.CellData nrScg;
     private List<Models.CellData> neighbors = new ArrayList<>();
 
+    private final List<Models.CellData> drawRows = new ArrayList<>();
+    private final List<String> drawTags = new ArrayList<>();
+
     private final Paint bgPaint = new Paint();
     private final Paint barBgPaint = new Paint();
     private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -55,29 +58,29 @@ public class CellBarView extends View {
         float d = getResources().getDisplayMetrics().density;
         canvas.drawRoundRect(0, 0, w, h, 8 * d, 8 * d, bgPaint);
 
-        List<Models.CellData> rows = new ArrayList<>();
-        List<String> tags = new ArrayList<>();
+        drawRows.clear();
+        drawTags.clear();
         int servingArfcn = (serving != null) ? serving.arfcn : -1;
 
         if (serving != null) {
-            rows.add(serving);
-            tags.add("[主] ");
+            drawRows.add(serving);
+            drawTags.add("[主] ");
         }
         if (nrScg != null) {
-            rows.add(nrScg);
-            tags.add("[5G] ");
+            drawRows.add(nrScg);
+            drawTags.add("[5G] ");
         }
         for (int i = 0; i < Math.min(6, neighbors.size()); i++) {
             Models.CellData n = neighbors.get(i);
-            rows.add(n);
+            drawRows.add(n);
             if (servingArfcn > 0 && n.arfcn > 0) {
-                tags.add(n.arfcn == servingArfcn ? "[同] " : "[异] ");
+                drawTags.add(n.arfcn == servingArfcn ? "[同] " : "[异] ");
             } else {
-                tags.add("[邻] ");
+                drawTags.add("[邻] ");
             }
         }
 
-        if (rows.isEmpty()) {
+        if (drawRows.isEmpty()) {
             textPaint.setColor(0xFF94A3B8);
             textPaint.setTextAlign(Paint.Align.CENTER);
             canvas.drawText("暂无主/邻小区 RSRP 柱状对比数据", w / 2f, h / 2f, textPaint);
@@ -88,11 +91,11 @@ public class CellBarView extends View {
         float labelW = 114 * d;
         float valW = 54 * d;
         float barAreaW = Math.max(40 * d, w - pad * 2 - labelW - valW);
-        float rowH = Math.min(26 * d, (h - pad * 2) / rows.size());
+        float rowH = Math.min(26 * d, (h - pad * 2) / drawRows.size());
 
-        for (int i = 0; i < rows.size(); i++) {
-            Models.CellData c = rows.get(i);
-            String tag = tags.get(i);
+        for (int i = 0; i < drawRows.size(); i++) {
+            Models.CellData c = drawRows.get(i);
+            String tag = drawTags.get(i);
             float yTop = pad + i * rowH;
             float barTop = yTop + 4 * d;
             float barBot = yTop + rowH - 5 * d;

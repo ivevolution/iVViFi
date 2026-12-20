@@ -51,27 +51,30 @@ public final class DeviceCollector {
 
     public static Map<String, String> collectSystemInfo() {
         Map<String, String> m = new LinkedHashMap<>();
-        m.put("制造商 / 品牌", Build.MANUFACTURER + " / " + Build.BRAND);
-        m.put("设备型号", Build.MODEL + " (" + Build.DEVICE + ")");
-        m.put("主板 / 硬件", Build.BOARD + " / " + Build.HARDWARE);
+        m.put("制造商", safeStr(Build.MANUFACTURER));
+        m.put("品牌", safeStr(Build.BRAND));
+        m.put("型号", safeStr(Build.MODEL));
+        m.put("设备代号", safeStr(Build.DEVICE));
+        m.put("主板", safeStr(Build.BOARD));
+        m.put("硬件平台", safeStr(Build.HARDWARE));
         if (Build.VERSION.SDK_INT >= 31) {
             String soc = Api31SocHelper.getSocInfo();
             if (soc != null && !soc.isEmpty()) {
                 m.put("SoC 芯片", soc);
             }
         }
-        m.put("Android 版本", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
-        m.put("安全补丁", Build.VERSION.SECURITY_PATCH);
+        m.put("Android", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")");
+        m.put("安全补丁", safeStr(Build.VERSION.SECURITY_PATCH));
         m.put("基带版本", safeStr(Build.getRadioVersion()));
         m.put("内核版本", safeStr(System.getProperty("os.version")));
         StringBuilder abis = new StringBuilder();
         for (int i = 0; i < Build.SUPPORTED_ABIS.length; i++) {
-            if (i > 0) abis.append(", ");
+            if (i > 0) abis.append('\n');
             abis.append(Build.SUPPORTED_ABIS[i]);
         }
-        m.put("支持 ABI", abis.toString());
+        m.put("支持 ABI", abis.length() > 0 ? abis.toString() : "--");
         long upSec = SystemClock.elapsedRealtime() / 1000;
-        m.put("开机运行时长", String.format(Locale.US, "%dd %02dh %02dm",
+        m.put("运行时长", String.format(Locale.US, "%dd %02dh %02dm",
                 upSec / 86400, (upSec % 86400) / 3600, (upSec % 3600) / 60));
         return m;
     }
@@ -80,21 +83,24 @@ public final class DeviceCollector {
         Map<String, String> m = new LinkedHashMap<>();
         int cores = Runtime.getRuntime().availableProcessors();
         m.put("逻辑核心数", cores + " 核");
-        StringBuilder freqSummary = new StringBuilder();
+        int readable = 0;
         for (int i = 0; i < Math.min(cores, 12); i++) {
             String cur = readSingleLine("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq");
             String max = readSingleLine("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
             if (cur != null || max != null) {
-                if (freqSummary.length() > 0) freqSummary.append(" | ");
+                readable++;
                 long curM = cur != null ? parseLongSafe(cur) / 1000 : -1;
                 long maxM = max != null ? parseLongSafe(max) / 1000 : -1;
-                freqSummary.append("C").append(i).append(":");
-                if (curM > 0) freqSummary.append(curM);
-                else freqSummary.append("--");
-                if (maxM > 0) freqSummary.append("/").append(maxM);
+                String curStr = curM > 0 ? String.format(Locale.US, "%4d", curM) : "  --";
+                String val = maxM > 0
+                        ? String.format(Locale.US, "%s / %4d MHz", curStr, maxM)
+                        : String.format(Locale.US, "%s MHz", curStr);
+                m.put("核心 " + i, val);
             }
         }
-        m.put("各核频率 (MHz)", freqSummary.length() > 0 ? freqSummary.toString() : "内核策略限制访问");
+        if (readable == 0) {
+            m.put("核心频率", "系统限制读取");
+        }
         return m;
     }
 
@@ -106,8 +112,8 @@ public final class DeviceCollector {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
                 long used = mi.totalMem - mi.availMem;
-                m.put("运行内存 (RAM)", RFMath.formatBytes(used) + " / " + RFMath.formatBytes(mi.totalMem)
-                        + " (可用 " + RFMath.formatBytes(mi.availMem) + ")");
+                m.put("已用内存", RFMath.formatBytes(used) + " / " + RFMath.formatBytes(mi.totalMem));
+                m.put("可用内存", RFMath.formatBytes(mi.availMem));
             }
         } catch (Throwable t) {
             DiagLog.warn("Device", "读取内存信息异常", t);
@@ -116,8 +122,8 @@ public final class DeviceCollector {
             StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
             long total = sf.getTotalBytes();
             long avail = sf.getAvailableBytes();
-            m.put("内部存储", RFMath.formatBytes(total - avail) + " / " + RFMath.formatBytes(total)
-                    + " (可用 " + RFMath.formatBytes(avail) + ")");
+            m.put("已用存储", RFMath.formatBytes(total - avail) + " / " + RFMath.formatBytes(total));
+            m.put("可用存储", RFMath.formatBytes(avail));
         } catch (Throwable t) {
             DiagLog.warn("Device", "读取存储信息异常", t);
         }
@@ -129,8 +135,9 @@ public final class DeviceCollector {
                 Display d = wm.getDefaultDisplay();
                 if (d != null) refresh = d.getRefreshRate();
             }
-            m.put("屏幕规格", String.format(Locale.US, "%dx%d px | %d dpi | %.0f Hz",
-                    dm.widthPixels, dm.heightPixels, dm.densityDpi, refresh));
+            m.put("分辨率", dm.widthPixels + " × " + dm.heightPixels + " px");
+            m.put("像素密度", dm.densityDpi + " dpi");
+            m.put("刷新率", String.format(Locale.US, "%.0f Hz", refresh));
         } catch (Throwable ignored) {}
         return m;
     }
@@ -149,18 +156,21 @@ public final class DeviceCollector {
                 int health = bi.getIntExtra(BatteryManager.EXTRA_HEALTH, -1);
                 String tech = bi.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY);
 
-                m.put("电量 / 状态", pct + "% (" + mapBatteryStatus(status) + ")");
-                m.put("温度 / 电压", String.format(Locale.US, "%.1f °C | %.3f V", temp / 10.0, volt / 1000.0));
-                m.put("健康度 / 材质", mapBatteryHealth(health) + " / " + safeStr(tech));
+                m.put("电量", pct + "%");
+                m.put("充电状态", mapBatteryStatus(status));
+                m.put("温度", String.format(Locale.US, "%.1f °C", temp / 10.0));
+                m.put("电压", String.format(Locale.US, "%.3f V", volt / 1000.0));
 
                 BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
                 if (bm != null) {
                     int currUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if (currUa != Integer.MIN_VALUE && currUa != 0) {
                         double ma = Math.abs(currUa) > 10000 ? (currUa / 1000.0) : currUa;
-                        m.put("实时电流", String.format(Locale.US, "%.1f mA", ma));
+                        m.put("实时电流", String.format(Locale.US, "%+.1f mA", ma));
                     }
                 }
+                m.put("健康状态", mapBatteryHealth(health));
+                m.put("电池材质", safeStr(tech));
             }
         } catch (Throwable t) {
             DiagLog.warn("Device", "读取电池信息异常", t);
@@ -179,21 +189,21 @@ public final class DeviceCollector {
                 if (Build.VERSION.SDK_INT >= 30) {
                     Api30WifiCapHelper.fillWifiCaps(wm, m);
                 }
-                m.put("Wi-Fi P2P / Aware", (wm.isP2pSupported() ? "P2P✓ " : "P2P✗ ")
-                        + (pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) ? "Aware✓" : "Aware✗"));
+                m.put("Wi-Fi P2P", wm.isP2pSupported() ? "支持" : "不支持");
+                m.put("Wi-Fi Aware", pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) ? "支持" : "不支持");
                 if (Build.VERSION.SDK_INT >= 28) {
-                    m.put("Wi-Fi RTT (802.11mc)", pm.hasSystemFeature("android.hardware.wifi.rtt") ? "支持" : "不支持");
+                    m.put("Wi-Fi RTT", pm.hasSystemFeature("android.hardware.wifi.rtt") ? "支持" : "不支持");
                 }
             } catch (Throwable t) {
                 DiagLog.warn("Device", "读取 Wi-Fi 能力异常", t);
             }
         }
-        m.put("蓝牙 / BLE", (pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) ? "BT✓ " : "BT✗ ")
-                + (pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) ? "BLE✓" : "BLE✗"));
-        m.put("NFC / UWB", (pm.hasSystemFeature(PackageManager.FEATURE_NFC) ? "NFC✓ " : "NFC✗ ")
-                + (Build.VERSION.SDK_INT >= 31 && pm.hasSystemFeature("android.hardware.uwb") ? "UWB✓" : "UWB✗"));
-        m.put("GNSS 定位芯片", pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS) ? "支持" : "不支持");
-        m.put("离线 OUI 厂商库", RFMath.getOuiCount() + " 条");
+        m.put("蓝牙", pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH) ? "支持" : "不支持");
+        m.put("低功耗蓝牙", pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) ? "支持" : "不支持");
+        m.put("NFC", pm.hasSystemFeature(PackageManager.FEATURE_NFC) ? "支持" : "不支持");
+        m.put("UWB", (Build.VERSION.SDK_INT >= 31 && pm.hasSystemFeature("android.hardware.uwb")) ? "支持" : "不支持");
+        m.put("GNSS", pm.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS) ? "支持" : "不支持");
+        m.put("OUI 厂商库", RFMath.getOuiCount() + " 条");
         return m;
     }
 
@@ -204,19 +214,24 @@ public final class DeviceCollector {
             if (nis == null) return out;
             for (NetworkInterface ni : Collections.list(nis)) {
                 if (!ni.isUp()) continue;
-                StringBuilder addrs = new StringBuilder();
+                List<String> addrList = new ArrayList<>();
                 for (InetAddress ia : Collections.list(ni.getInetAddresses())) {
-                    if (addrs.length() > 0) addrs.append(", ");
                     String ha = ia.getHostAddress();
-                    if (ha != null) {
+                    if (ha != null && !ha.isEmpty()) {
                         int pct = ha.indexOf('%');
-                        addrs.append(pct > 0 ? ha.substring(0, pct) : ha);
+                        addrList.add(pct > 0 ? ha.substring(0, pct) : ha);
                     }
                 }
-                if (addrs.length() == 0) continue;
+                if (addrList.isEmpty()) continue;
                 int mtu = -1;
                 try { mtu = ni.getMTU(); } catch (Throwable ignored) {}
-                out.add(ni.getName() + " (MTU " + mtu + "): " + addrs);
+                StringBuilder sb = new StringBuilder();
+                sb.append(ni.getName());
+                if (mtu > 0) sb.append("  (MTU ").append(mtu).append(')');
+                for (String a : addrList) {
+                    sb.append("\n  ").append(a);
+                }
+                out.add(sb.toString());
             }
         } catch (Throwable t) {
             DiagLog.warn("Device", "枚举网络接口异常", t);
@@ -231,8 +246,8 @@ public final class DeviceCollector {
             if (sm == null) return out;
             List<Sensor> list = sm.getSensorList(Sensor.TYPE_ALL);
             for (Sensor s : list) {
-                out.add(String.format(Locale.US, "%s [%s] | 功耗 %.2fmA | 量程 %.1f",
-                        s.getName(), s.getVendor(), s.getPower(), s.getMaximumRange()));
+                out.add(String.format(Locale.US, "%s\n  %s · %.2f mA · 量程 %.1f",
+                        safeStr(s.getName()), safeStr(s.getVendor()), s.getPower(), s.getMaximumRange()));
             }
         } catch (Throwable t) {
             DiagLog.warn("Device", "读取传感器列表异常", t);
@@ -255,7 +270,7 @@ public final class DeviceCollector {
         static void fillWifiCaps(WifiManager wm, Map<String, String> m) {
             if (Build.VERSION.SDK_INT < 30 || wm == null) return;
             try {
-                m.put("Wi-Fi 6GHz (6E)", wm.is6GHzBandSupported() ? "支持" : "不支持");
+                m.put("Wi-Fi 6GHz", wm.is6GHzBandSupported() ? "支持" : "不支持");
                 m.put("Wi-Fi 6 (11ax)", wm.isWifiStandardSupported(6) ? "支持" : "不支持");
                 if (Build.VERSION.SDK_INT >= 33) {
                     m.put("Wi-Fi 7 (11be)", wm.isWifiStandardSupported(8) ? "支持" : "不支持");

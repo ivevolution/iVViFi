@@ -28,12 +28,24 @@ public class WifiSpectrumView extends View {
         0xFFEC4899, 0xFF3B82F6, 0xFF84CC16, 0xFFF97316
     };
 
+    private static final int[] TICKS_ALL_24   = {1, 6, 11};
+    private static final int[] TICKS_ALL_5    = {36, 64, 100, 149};
+    private static final int[] TICKS_ALL_6    = {5, 101, 213};
+    private static final int[] TICKS_24       = {1, 3, 6, 9, 11, 13};
+    private static final int[] TICKS_5_SPLIT  = {36, 48, 64, 100, 132, 149, 165};
+    private static final int[] TICKS_5_FULL   = {36, 48, 64, 100, 116, 132, 149, 165};
+    private static final int[] TICKS_5_UNII12 = {36, 40, 44, 48, 52, 56, 60, 64};
+    private static final int[] TICKS_5_DFS    = {100, 108, 116, 124, 132, 140, 144};
+    private static final int[] TICKS_5_UNII3  = {149, 153, 157, 161, 165};
+    private static final int[] TICKS_6        = {5, 37, 69, 101, 133, 165, 197, 229};
+
     private List<Models.WifiApInfo> aps = new ArrayList<>();
     private String selectedBand = BAND_ALL;
     private int subBand5G = SUB5_ALL;
     private String selectedBssid = null;
 
     private final List<LobeHit> lobeHits = new ArrayList<>();
+    private final Models.WifiApInfo[] selectedOutBuf = new Models.WifiApInfo[1];
 
     private final Paint bgPaint = new Paint();
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -161,11 +173,10 @@ public class WifiSpectrumView extends View {
         }
 
         lobeHits.clear();
-        Models.WifiApInfo[] selectedOut = new Models.WifiApInfo[1];
+        selectedOutBuf[0] = null;
         int drawn = 0;
 
         if (BAND_ALL.equals(selectedBand)) {
-            // Split horizontally into 3 band zones: 2.4G (34%) | 5G (44%) | 6G (22%)
             float w24 = plotW * 0.34f;
             float w5 = plotW * 0.44f;
             float w6 = plotW - w24 - w5;
@@ -177,38 +188,54 @@ public class WifiSpectrumView extends View {
             canvas.drawLine(x5, padT, x5, padT + plotH, sepPaint);
             canvas.drawLine(x6, padT, x6, padT + plotH, sepPaint);
 
-            drawn += drawBandSection(canvas, "2.4G", 2400f, 2495f, new int[]{1, 6, 11},
-                    x24, w24, padT, plotH, minDbm, maxDbm, d, selectedOut, true);
-            drawn += drawBandSection(canvas, "5G", 5150f, 5865f, new int[]{36, 64, 100, 149},
-                    x5, w5, padT, plotH, minDbm, maxDbm, d, selectedOut, true);
-            drawn += drawBandSection(canvas, "6G", 5935f, 7125f, new int[]{5, 101, 213},
-                    x6, w6, padT, plotH, minDbm, maxDbm, d, selectedOut, true);
+            drawn += drawBandSection(canvas, "2.4G", 2400f, 2495f, TICKS_ALL_24,
+                    x24, w24, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, true);
+            drawn += drawBandSection(canvas, "5G", 5150f, 5865f, TICKS_ALL_5,
+                    x5, w5, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, true);
+            drawn += drawBandSection(canvas, "6G", 5935f, 7125f, TICKS_ALL_6,
+                    x6, w6, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, true);
         } else {
             float minF, maxF;
             int[] ticks;
             if ("2.4G".equals(selectedBand)) {
                 minF = 2400f; maxF = 2495f;
-                ticks = new int[]{1, 3, 6, 9, 11, 13};
+                ticks = TICKS_24;
+            } else if ("5G".equals(selectedBand) && subBand5G == SUB5_ALL) {
+                boolean has6g = false;
+                for (int i = 0; i < aps.size(); i++) {
+                    if ("6G".equals(aps.get(i).band)) { has6g = true; break; }
+                }
+                if (has6g) {
+                    float w5 = plotW * 0.68f, w6 = plotW - w5;
+                    canvas.drawLine(padL + w5, padT, padL + w5, padT + plotH, sepPaint);
+                    drawn += drawBandSection(canvas, "5G", 5150f, 5865f, TICKS_5_SPLIT,
+                            padL, w5, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, true);
+                    drawn += drawBandSection(canvas, "6G", 5935f, 7125f, TICKS_ALL_6,
+                            padL + w5, w6, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, true);
+                    minF = 0f; maxF = 0f; ticks = null;
+                } else {
+                    minF = 5150f; maxF = 5865f;
+                    ticks = TICKS_5_FULL;
+                }
             } else if ("5G".equals(selectedBand)) {
                 if (subBand5G == SUB5_UNII12) {
                     minF = 5150f; maxF = 5350f;
-                    ticks = new int[]{36, 40, 44, 48, 52, 56, 60, 64};
+                    ticks = TICKS_5_UNII12;
                 } else if (subBand5G == SUB5_DFS) {
                     minF = 5470f; maxF = 5745f;
-                    ticks = new int[]{100, 108, 116, 124, 132, 140, 144};
-                } else if (subBand5G == SUB5_UNII3) {
-                    minF = 5725f; maxF = 5865f;
-                    ticks = new int[]{149, 153, 157, 161, 165};
+                    ticks = TICKS_5_DFS;
                 } else {
-                    minF = 5150f; maxF = 5865f;
-                    ticks = new int[]{36, 48, 64, 100, 116, 132, 149, 165};
+                    minF = 5725f; maxF = 5865f;
+                    ticks = TICKS_5_UNII3;
                 }
             } else {
                 minF = 5935f; maxF = 7125f;
-                ticks = new int[]{5, 37, 69, 101, 133, 165, 197, 229};
+                ticks = TICKS_6;
             }
-            drawn = drawBandSection(canvas, selectedBand, minF, maxF, ticks,
-                    padL, plotW, padT, plotH, minDbm, maxDbm, d, selectedOut, false);
+            if (ticks != null) {
+                drawn = drawBandSection(canvas, selectedBand, minF, maxF, ticks,
+                        padL, plotW, padT, plotH, minDbm, maxDbm, d, selectedOutBuf, false);
+            }
         }
 
         if (drawn == 0) {
@@ -217,7 +244,7 @@ public class WifiSpectrumView extends View {
             canvas.drawText("无热点", padL + plotW / 2f, padT + plotH / 2f, textPaint);
         }
 
-        Models.WifiApInfo selectedAp = selectedOut[0];
+        Models.WifiApInfo selectedAp = selectedOutBuf[0];
         if (selectedAp != null) {
             canvas.drawRoundRect(padL, 2 * d, w - padR, 21 * d, 4 * d, 4 * d, bannerBgPaint);
             textPaint.setTextAlign(Paint.Align.LEFT);

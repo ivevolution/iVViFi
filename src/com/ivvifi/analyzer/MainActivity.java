@@ -32,6 +32,13 @@ public class MainActivity extends Activity {
     private int activeTab = 0;
     private boolean paused = false, trackRecording = false, bgMonitorEnabled = false, initialized = false;
     private final UiKit.TabSwipeHelper swipeHelper = new UiKit.TabSwipeHelper();
+    private final UiKit.TabSwipeHelper.Callback swipeCallback = new UiKit.TabSwipeHelper.Callback() {
+        @Override public int getActiveTab() { return activeTab; }
+        @Override public int getTabCount() { return pageViews.size(); }
+        @Override public View getActivePageView() { return pageViews.get(activeTab); }
+        @Override public void onSwitchTab(int nextTab) { selectTab(nextTab, true); }
+        @Override public void onCancelChildTouch(MotionEvent c) { MainActivity.super.dispatchTouchEvent(c); }
+    };
     private volatile boolean pollBusy = false;
     private volatile Models.WifiConnectionInfo latestWifiConn = new Models.WifiConnectionInfo();
     private volatile Models.CellularSummary latestCellular = new Models.CellularSummary();
@@ -105,13 +112,7 @@ public class MainActivity extends Activity {
     }
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (initialized && contentHost != null && swipeHelper.onTouch(this, contentHost, ev, new UiKit.TabSwipeHelper.Callback() {
-            @Override public int getActiveTab() { return activeTab; }
-            @Override public int getTabCount() { return pageViews.size(); }
-            @Override public View getActivePageView() { return pageViews.get(activeTab); }
-            @Override public void onSwitchTab(int nextTab) { selectTab(nextTab, true); }
-            @Override public void onCancelChildTouch(MotionEvent c) { MainActivity.super.dispatchTouchEvent(c); }
-        })) return true;
+        if (initialized && contentHost != null && swipeHelper.onTouch(this, contentHost, ev, swipeCallback)) return true;
         return super.dispatchTouchEvent(ev);
     }
     private boolean isBackgroundActive() { return trackRecording || bgMonitorEnabled; }
@@ -294,7 +295,7 @@ public class MainActivity extends Activity {
                 final boolean doWifi = wifiScanOnly || tab == 0 || needBg;
                 final boolean doCell = !wifiScanOnly && (tab == 1 || needBg);
                 final boolean doDev = !wifiScanOnly && tab == 3;
-                final List<Models.WifiApInfo> wAps = doWifi ? wifiCollector.collectScanResults(wifiCollector.collectConnection(null).bssid) : null;
+                final List<Models.WifiApInfo> wAps = doWifi ? wifiCollector.collectScanResults(wifiCollector.getConnectedBssid()) : null;
                 final Models.WifiConnectionInfo wConn = doWifi ? wifiCollector.collectConnection(wAps) : null;
                 if (wConn != null) latestWifiConn = wConn;
                 final Models.CellularSummary cSum = doCell ? cellularCollector.collect(bgExecutor) : null;
@@ -319,7 +320,7 @@ public class MainActivity extends Activity {
     private void captureSnapshotNow() {
         bgExecutor.execute(() -> {
             try {
-                List<Models.WifiApInfo> aps = wifiCollector.collectScanResults(wifiCollector.collectConnection(null).bssid);
+                List<Models.WifiApInfo> aps = wifiCollector.collectScanResults(wifiCollector.getConnectedBssid());
                 snapshotManager.addSnapshot(wifiCollector.collectConnection(aps), aps, cellularCollector.collect(bgExecutor), gnssPage.getLatestGnss());
                 final int cnt = snapshotManager.getSnapshotCount();
                 mainHandler.post(() -> { toolsPage.updateExportStats(); toast("已保存快照 (" + cnt + " 条)"); });

@@ -18,8 +18,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Page controller for Tab 3: Device Hardware, RF Capabilities, Live Sensors,
- * Network Interfaces, and In-Memory Diagnostic Log (DiagLog).
+ * Page controller for Tab 3: device hardware, RF capabilities, live sensors,
+ * network interfaces, and in-memory diagnostic log.
  */
 public class DevicePageController implements SensorEventListener {
 
@@ -31,7 +31,6 @@ public class DevicePageController implements SensorEventListener {
     private final List<Button> subTabBtns = new ArrayList<>();
     private final List<View> subTabPanels = new ArrayList<>();
 
-    // Reusable in-place KvTableHelpers
     private UiKit.KvTableHelper sysKv, cpuKv, memKv, batKv, rfKv, liveSensorKv;
     private LinearLayout ifListContainer, sensorInvContainer;
     private TextView diagLogTv;
@@ -93,27 +92,17 @@ public class DevicePageController implements SensorEventListener {
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             Button b = UiKit.chipButton(ctx, labels[i], i == 0);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    selectSubTab(idx);
-                }
-            });
+            b.setOnClickListener(v -> selectSubTab(idx));
             subTabBtns.add(b);
             bar.addView(b);
         }
         hsv.addView(bar);
         container.addView(hsv);
 
-        View p0 = buildHardwarePanel();
-        View p1 = buildRfAndNicPanel();
-        View p2 = buildSensorPanel();
-        View p3 = buildDiagLogPanel();
-
-        subTabPanels.add(p0);
-        subTabPanels.add(p1);
-        subTabPanels.add(p2);
-        subTabPanels.add(p3);
+        subTabPanels.add(buildHardwarePanel());
+        subTabPanels.add(buildRfAndNicPanel());
+        subTabPanels.add(buildSensorPanel());
+        subTabPanels.add(buildDiagLogPanel());
         for (int i = 0; i < subTabPanels.size(); i++) {
             subTabPanels.get(i).setVisibility(i == 0 ? View.VISIBLE : View.GONE);
             container.addView(subTabPanels.get(i));
@@ -138,10 +127,26 @@ public class DevicePageController implements SensorEventListener {
         LinearLayout ll = new LinearLayout(ctx);
         ll.setOrientation(LinearLayout.VERTICAL);
 
-        sysKv = addKvCard(ll, "系统与基带信息");
-        cpuKv = addKvCard(ll, "处理器与各核频率");
-        memKv = addKvCard(ll, "内存、存储与屏幕");
-        batKv = addKvCard(ll, "电池与供电状态");
+        LinearLayout sysCard = createKvCard("系统与基带");
+        sysKv = helperOf(sysCard);
+        LinearLayout cpuCard = createKvCard("处理器");
+        cpuKv = helperOf(cpuCard);
+        LinearLayout memCard = createKvCard("内存与屏幕");
+        memKv = helperOf(memCard);
+        LinearLayout batCard = createKvCard("电池");
+        batKv = helperOf(batCard);
+
+        ll.addView(sysCard);
+        ll.addView(cpuCard);
+        ll.addView(memCard);
+        ll.addView(batCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "dev_hw", ll);
+        order.register("sys", "系统与基带", sysCard);
+        order.register("cpu", "处理器", cpuCard);
+        order.register("mem", "内存与屏幕", memCard);
+        order.register("bat", "电池", batCard);
+        order.applySavedOrder();
         return ll;
     }
 
@@ -149,7 +154,9 @@ public class DevicePageController implements SensorEventListener {
         LinearLayout ll = new LinearLayout(ctx);
         ll.setOrientation(LinearLayout.VERTICAL);
 
-        rfKv = addKvCard(ll, "无线射频硬件能力");
+        LinearLayout rfCard = createKvCard("射频能力");
+        rfKv = helperOf(rfCard);
+        ll.addView(rfCard);
 
         LinearLayout nicCard = UiKit.card(ctx);
         nicCard.addView(UiKit.cardTitle(ctx, "网络接口"));
@@ -157,6 +164,11 @@ public class DevicePageController implements SensorEventListener {
         ifListContainer.setOrientation(LinearLayout.VERTICAL);
         nicCard.addView(ifListContainer);
         ll.addView(nicCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "dev_net", ll);
+        order.register("rf", "射频能力", rfCard);
+        order.register("nic", "网络接口", nicCard);
+        order.applySavedOrder();
         return ll;
     }
 
@@ -164,12 +176,16 @@ public class DevicePageController implements SensorEventListener {
         LinearLayout ll = new LinearLayout(ctx);
         ll.setOrientation(LinearLayout.VERTICAL);
 
-        liveSensorKv = addKvCard(ll, "实时传感器读数 (指南针 / 磁场 / 气压 / 光照)");
-        liveSensorKv.set("磁北方位角", "--", UiKit.ACCENT_CYAN);
-        liveSensorKv.set("磁场强度 (µT)", "--", 0);
-        liveSensorKv.set("加速度 (m/s²)", "--", 0);
-        liveSensorKv.set("大气压 (hPa)", "--", 0);
-        liveSensorKv.set("环境光照 (lux)", "--", 0);
+        LinearLayout liveCard = createKvCard("实时传感器");
+        liveSensorKv = helperOf(liveCard);
+        liveSensorKv.set("磁北方位", "--", UiKit.ACCENT_CYAN);
+        liveSensorKv.set("磁场强度", "--", 0);
+        liveSensorKv.set("加速度 X", "--", 0);
+        liveSensorKv.set("加速度 Y", "--", 0);
+        liveSensorKv.set("加速度 Z", "--", 0);
+        liveSensorKv.set("大气压", "--", 0);
+        liveSensorKv.set("环境光照", "--", 0);
+        ll.addView(liveCard);
 
         LinearLayout invCard = UiKit.card(ctx);
         invCard.addView(UiKit.cardTitle(ctx, "传感器清单"));
@@ -177,6 +193,11 @@ public class DevicePageController implements SensorEventListener {
         sensorInvContainer.setOrientation(LinearLayout.VERTICAL);
         invCard.addView(sensorInvContainer);
         ll.addView(invCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "dev_sensor", ll);
+        order.register("live", "实时传感器", liveCard);
+        order.register("inv", "传感器清单", invCard);
+        order.applySavedOrder();
         return ll;
     }
 
@@ -191,19 +212,11 @@ public class DevicePageController implements SensorEventListener {
         TextView title = UiKit.cardTitle(ctx, "运行日志");
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button copyBtn = UiKit.chipButton(ctx, "复制", false);
-        copyBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                UiKit.showDetailDialog(ctx, "诊断日志详情", DiagLog.dumpText());
-            }
-        });
+        copyBtn.setOnClickListener(v -> UiKit.showDetailDialog(ctx, "运行日志", DiagLog.dumpText()));
         Button clearBtn = UiKit.chipButton(ctx, "清空", false);
-        clearBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                DiagLog.clear();
-                renderDiagLog();
-            }
+        clearBtn.setOnClickListener(v -> {
+            DiagLog.clear();
+            renderDiagLog();
         });
         hdr.addView(title);
         hdr.addView(copyBtn);
@@ -214,20 +227,25 @@ public class DevicePageController implements SensorEventListener {
         diagLogTv.setTextColor(UiKit.TEXT_SUB);
         diagLogTv.setTextSize(11f);
         diagLogTv.setTypeface(Typeface.MONOSPACE);
+        diagLogTv.setLineSpacing(UiKit.dp(ctx, 2), 1.0f);
         diagLogTv.setTextIsSelectable(true);
         card.addView(diagLogTv);
         ll.addView(card);
         return ll;
     }
 
-    private UiKit.KvTableHelper addKvCard(LinearLayout parent, String title) {
+    private LinearLayout createKvCard(String title) {
         LinearLayout card = UiKit.card(ctx);
         card.addView(UiKit.cardTitle(ctx, title));
         LinearLayout tbl = new LinearLayout(ctx);
         tbl.setOrientation(LinearLayout.VERTICAL);
         card.addView(tbl);
-        parent.addView(card);
-        return new UiKit.KvTableHelper(ctx, tbl);
+        card.setTag(new UiKit.KvTableHelper(ctx, tbl));
+        return card;
+    }
+
+    private UiKit.KvTableHelper helperOf(LinearLayout card) {
+        return (UiKit.KvTableHelper) card.getTag();
     }
 
     public void onDataUpdated(Models.DeviceSnapshot snap, boolean isVisible) {
@@ -268,13 +286,17 @@ public class DevicePageController implements SensorEventListener {
             container.addView(tv);
             return;
         }
-        for (String s : items) {
+        int ph = UiKit.dp(ctx, 6);
+        int pv = UiKit.dp(ctx, 5);
+        for (int i = 0; i < items.size(); i++) {
             TextView tv = new TextView(ctx);
-            tv.setText("• " + s);
+            tv.setText(items.get(i));
             tv.setTextColor(UiKit.TEXT_PRIMARY);
-            tv.setTextSize(11.5f);
+            tv.setTextSize(11f);
             tv.setTypeface(Typeface.MONOSPACE);
-            tv.setPadding(0, UiKit.dp(ctx, 2), 0, UiKit.dp(ctx, 2));
+            tv.setLineSpacing(UiKit.dp(ctx, 2), 1.0f);
+            tv.setPadding(ph, pv, ph, pv);
+            tv.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
             container.addView(tv);
         }
     }
@@ -304,12 +326,13 @@ public class DevicePageController implements SensorEventListener {
         if (activeSubTab != 2) return;
 
         if (hasAccel) {
-            liveSensorKv.set("加速度 (m/s²)",
-                    String.format(Locale.US, "X:%.2f Y:%.2f Z:%.2f", lastAccel[0], lastAccel[1], lastAccel[2]), 0);
+            liveSensorKv.set("加速度 X", String.format(Locale.US, "%+7.2f m/s²", lastAccel[0]), 0);
+            liveSensorKv.set("加速度 Y", String.format(Locale.US, "%+7.2f m/s²", lastAccel[1]), 0);
+            liveSensorKv.set("加速度 Z", String.format(Locale.US, "%+7.2f m/s²", lastAccel[2]), 0);
         }
         if (hasMag) {
             double magTotal = Math.sqrt(lastMag[0] * lastMag[0] + lastMag[1] * lastMag[1] + lastMag[2] * lastMag[2]);
-            liveSensorKv.set("磁场强度 (µT)", String.format(Locale.US, "%.1f µT", magTotal), 0);
+            liveSensorKv.set("磁场强度", String.format(Locale.US, "%6.1f µT", magTotal), 0);
         }
         if (hasAccel && hasMag) {
             float[] R = new float[9];
@@ -318,14 +341,14 @@ public class DevicePageController implements SensorEventListener {
                 float[] orient = new float[3];
                 SensorManager.getOrientation(R, orient);
                 float deg = (float) ((Math.toDegrees(orient[0]) + 360.0) % 360.0);
-                liveSensorKv.set("磁北方位角", String.format(Locale.US, "%.1f° (%s)",
+                liveSensorKv.set("磁北方位", String.format(Locale.US, "%5.1f° (%s)",
                         deg, RFMath.bearingToCardinal(deg)), UiKit.ACCENT_CYAN);
             }
         }
         if (type == Sensor.TYPE_PRESSURE && event.values.length > 0) {
-            liveSensorKv.set("大气压 (hPa)", String.format(Locale.US, "%.2f hPa", event.values[0]), 0);
+            liveSensorKv.set("大气压", String.format(Locale.US, "%.2f hPa", event.values[0]), 0);
         } else if (type == Sensor.TYPE_LIGHT && event.values.length > 0) {
-            liveSensorKv.set("环境光照 (lux)", String.format(Locale.US, "%.1f lux", event.values[0]), 0);
+            liveSensorKv.set("环境光照", String.format(Locale.US, "%.1f lux", event.values[0]), 0);
         }
     }
 

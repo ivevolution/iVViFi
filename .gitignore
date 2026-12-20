@@ -1,0 +1,10 @@
+build/
+*.apk
+*.jks
+*.keystore
+*.class
+*.dex
+.idea/
+.gradle/
+.DS_Store
+__pycache__/

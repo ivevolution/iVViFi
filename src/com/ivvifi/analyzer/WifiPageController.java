@@ -57,20 +57,39 @@ public class WifiPageController {
 
     private WifiSpectrumView spectrumView;
     private LinearLayout sub5gRow;
-    private final List<Button> bandBtns = new ArrayList<>();
+    private boolean specShow24 = true, specShow56 = true;
+    private Button btnSpec24, btnSpec56;
     private final List<Button> sub5gBtns = new ArrayList<>();
     private TextView channelRecSummaryTv;
     private Button channelRatingToggleBtn;
     private LinearLayout channelRatingContainer;
     private boolean showFullChannelRating = false;
 
-    // AP Table controls (按信号 vs 按SSID分组, plus band filter)
-    private boolean lockSsidSort = false;
-    private String listBandFilter = "全部";
-    private Button btnSortRssi, btnSortSsid;
-    private final List<Button> listBandBtns = new ArrayList<>();
+    // AP Table controls: 0=信号, 1=SSID, 2=AP (strongest per SSID)
+    private int apSortMode = 0;
+    private boolean listShow24 = true, listShow56 = true;
+    private Button btnSortRssi, btnSortSsid, btnSortAp;
+    private Button btnList24, btnList56;
     private TextView apSummaryTv;
     private LinearLayout apListContainer;
+    private TextView apEmptyTv;
+    private final List<ApRowHolder> apRowPool = new ArrayList<>();
+
+    private static final class ApRowHolder {
+        final LinearLayout wrapper;
+        final View sep;
+        final LinearLayout row;
+        final TextView tSsid, tBssid, tCh, tBw, tFreq, tBand, tRssi, tSec, tMeta;
+        Models.WifiApInfo boundAp;
+
+        ApRowHolder(LinearLayout wrapper, View sep, LinearLayout row,
+                    TextView tSsid, TextView tBssid, TextView tCh, TextView tBw,
+                    TextView tFreq, TextView tBand, TextView tRssi, TextView tSec, TextView tMeta) {
+            this.wrapper = wrapper; this.sep = sep; this.row = row;
+            this.tSsid = tSsid; this.tBssid = tBssid; this.tCh = tCh; this.tBw = tBw;
+            this.tFreq = tFreq; this.tBand = tBand; this.tRssi = tRssi; this.tSec = tSec; this.tMeta = tMeta;
+        }
+    }
 
     // Sub 1: 热力图
     private WifiHeatmapView heatmapView;
@@ -211,19 +230,20 @@ public class WifiPageController {
         LinearLayout bandRow = new LinearLayout(ctx);
         bandRow.setOrientation(LinearLayout.HORIZONTAL);
         bandRow.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
-        final String[] bands = {WifiSpectrumView.BAND_ALL, "2.4G", "5G", "6G"};
-        for (int i = 0; i < bands.length; i++) {
-            final String band = bands[i];
-            Button b = UiKit.chipButton(ctx, band, i == 0);
-            b.setOnClickListener(v -> {
-                spectrumView.setBand(band);
-                updateBandButtons(band);
-                renderChannelRatingSummary();
-                if (showFullChannelRating) renderChannelRating();
-            });
-            bandBtns.add(b);
-            bandRow.addView(b);
-        }
+        btnSpec24 = UiKit.chipButton(ctx, "2.4G", true);
+        btnSpec56 = UiKit.chipButton(ctx, "5G", true);
+        btnSpec24.setOnClickListener(v -> {
+            if (specShow24 && !specShow56) { specShow24 = false; specShow56 = true; }
+            else { specShow24 = !specShow24; }
+            applySpectrumBandFilter();
+        });
+        btnSpec56.setOnClickListener(v -> {
+            if (specShow56 && !specShow24) { specShow56 = false; specShow24 = true; }
+            else { specShow56 = !specShow56; }
+            applySpectrumBandFilter();
+        });
+        bandRow.addView(btnSpec24);
+        bandRow.addView(btnSpec56);
         specCard.addView(bandRow);
 
         sub5gRow = new LinearLayout(ctx);
@@ -283,33 +303,33 @@ public class WifiPageController {
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
         ctrlRow.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
 
-        btnSortRssi = UiKit.chipButton(ctx, "按信号", true);
-        btnSortSsid = UiKit.chipButton(ctx, "锁定SSID", false);
-        btnSortRssi.setOnClickListener(v -> {
-            lockSsidSort = false;
-            updateSortButtons();
-            renderApList();
-        });
-        btnSortSsid.setOnClickListener(v -> {
-            lockSsidSort = true;
-            updateSortButtons();
-            renderApList();
-        });
+        btnSortRssi = UiKit.chipButton(ctx, "信号", true);
+        btnSortSsid = UiKit.chipButton(ctx, "SSID", false);
+        btnSortAp = UiKit.chipButton(ctx, "AP", false);
+        btnSortRssi.setOnClickListener(v -> { apSortMode = 0; updateSortButtons(); renderApList(); });
+        btnSortSsid.setOnClickListener(v -> { apSortMode = 1; updateSortButtons(); renderApList(); });
+        btnSortAp.setOnClickListener(v -> { apSortMode = 2; updateSortButtons(); renderApList(); });
         ctrlRow.addView(btnSortRssi);
         ctrlRow.addView(btnSortSsid);
+        ctrlRow.addView(btnSortAp);
 
-        final String[] lf = {"全部", "2.4G", "5G", "6G"};
-        for (int i = 0; i < lf.length; i++) {
-            final String fb = lf[i];
-            Button b = UiKit.chipButton(ctx, fb, i == 0);
-            b.setOnClickListener(v -> {
-                listBandFilter = fb;
-                updateListBandButtons();
-                renderApList();
-            });
-            listBandBtns.add(b);
-            ctrlRow.addView(b);
-        }
+        btnList24 = UiKit.chipButton(ctx, "2.4G", true);
+        btnList56 = UiKit.chipButton(ctx, "5G", true);
+        btnList24.setOnClickListener(v -> {
+            if (listShow24 && !listShow56) { listShow24 = false; listShow56 = true; }
+            else { listShow24 = !listShow24; }
+            updateListBandButtons();
+            renderApList();
+        });
+        btnList56.setOnClickListener(v -> {
+            if (listShow56 && !listShow24) { listShow56 = false; listShow24 = true; }
+            else { listShow56 = !listShow56; }
+            updateListBandButtons();
+            renderApList();
+        });
+        ctrlRow.addView(btnList24);
+        ctrlRow.addView(btnList56);
+        updateListBandButtons();
         ctrlHsv.addView(ctrlRow);
         listCard.addView(ctrlHsv);
 
@@ -318,8 +338,22 @@ public class WifiPageController {
 
         apListContainer = new LinearLayout(ctx);
         apListContainer.setOrientation(LinearLayout.VERTICAL);
+        apEmptyTv = new TextView(ctx);
+        apEmptyTv.setText("未发现热点（需开启定位权限）");
+        apEmptyTv.setTextColor(UiKit.TEXT_SUB);
+        apEmptyTv.setTextSize(11.5f);
+        apEmptyTv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
+        apEmptyTv.setVisibility(View.GONE);
+        apListContainer.addView(apEmptyTv);
         listCard.addView(apListContainer);
         ll.addView(listCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "wifi_overview", ll);
+        order.register("conn", "连接信息", connCard);
+        order.register("trend", "信号趋势", chartCard);
+        order.register("spec", "信道", specCard);
+        order.register("list", "AP 列表", listCard);
+        order.applySavedOrder();
 
         return ll;
     }
@@ -330,10 +364,11 @@ public class WifiPageController {
         hdr.setBackgroundColor(UiKit.BG_ELEVATED);
         int p = UiKit.dp(ctx, 5);
         hdr.setPadding(p, p, p, p);
-        hdr.addView(tableCell("SSID / BSSID", 2.4f, Gravity.START, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("CH/宽", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("RSSI", 0.75f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("协议", 1.2f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("SSID / BSSID", 2.15f, Gravity.START, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("信道", 0.65f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("频点", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("RSSI", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(tableCell("协议", 1.1f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
         return hdr;
     }
 
@@ -350,43 +385,38 @@ public class WifiPageController {
         return tv;
     }
 
-    private void updateBandButtons(String band) {
-        String[] bands = {WifiSpectrumView.BAND_ALL, "2.4G", "5G", "6G"};
-        for (int i = 0; i < bandBtns.size(); i++) {
-            boolean act = bands[i].equals(band);
-            Button b = bandBtns.get(i);
-            b.setTextColor(act ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
-            b.setTypeface(act ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            b.setBackground(UiKit.roundedBg(ctx, act ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
-        }
-        sub5gRow.setVisibility("5G".equals(band) ? View.VISIBLE : View.GONE);
+    private void styleToggleBtn(Button b, boolean active, int activeColor) {
+        if (b == null) return;
+        b.setTextColor(active ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
+        b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setBackground(UiKit.roundedBg(ctx, active ? activeColor : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+    }
+
+    private void applySpectrumBandFilter() {
+        String band = (specShow24 && specShow56) ? WifiSpectrumView.BAND_ALL : (specShow24 ? "2.4G" : "5G");
+        spectrumView.setBand(band);
+        styleToggleBtn(btnSpec24, specShow24, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSpec56, specShow56, UiKit.ACCENT_CYAN);
+        sub5gRow.setVisibility((!specShow24 && specShow56) ? View.VISIBLE : View.GONE);
+        renderChannelRatingSummary();
+        if (showFullChannelRating) renderChannelRating();
     }
 
     private void updateSub5Buttons(int activeIdx) {
         for (int i = 0; i < sub5gBtns.size(); i++) {
-            boolean act = (i == activeIdx);
-            Button b = sub5gBtns.get(i);
-            b.setTextColor(act ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
-            b.setTypeface(act ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            b.setBackground(UiKit.roundedBg(ctx, act ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+            styleToggleBtn(sub5gBtns.get(i), i == activeIdx, UiKit.ACCENT_CYAN);
         }
     }
 
     private void updateSortButtons() {
-        btnSortRssi.setTextColor(!lockSsidSort ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
-        btnSortRssi.setBackground(UiKit.roundedBg(ctx, !lockSsidSort ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
-        btnSortSsid.setTextColor(lockSsidSort ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
-        btnSortSsid.setBackground(UiKit.roundedBg(ctx, lockSsidSort ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+        styleToggleBtn(btnSortRssi, apSortMode == 0, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSortSsid, apSortMode == 1, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSortAp, apSortMode == 2, UiKit.ACCENT_CYAN);
     }
 
     private void updateListBandButtons() {
-        String[] lf = {"全部", "2.4G", "5G", "6G"};
-        for (int i = 0; i < listBandBtns.size(); i++) {
-            boolean act = lf[i].equals(listBandFilter);
-            Button b = listBandBtns.get(i);
-            b.setTextColor(act ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
-            b.setBackground(UiKit.roundedBg(ctx, act ? UiKit.ACCENT_GREEN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
-        }
+        styleToggleBtn(btnList24, listShow24, UiKit.ACCENT_GREEN);
+        styleToggleBtn(btnList56, listShow56, UiKit.ACCENT_GREEN);
     }
 
     private View buildHeatmapPanel() {
@@ -626,21 +656,24 @@ public class WifiPageController {
         String vendorPart = (c.vendor == null || c.vendor.isEmpty()) ? "" : " · " + c.vendor;
         connKv.set("SSID", c.ssid, UiKit.ACCENT_CYAN);
         connKv.set("BSSID", c.bssid + vendorPart, 0);
-        connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "% · " + RFMath.wifiRssiGrade(c.rssiDbm) + ")",
+        connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
                 RFMath.wifiRssiColor(c.rssiDbm));
-        connKv.set("信道 / 频宽", "CH" + c.channel + " · " + c.band + " · " + c.channelWidthMHz + "MHz (" + c.frequencyMHz + "M)", 0);
+        connKv.set("信道", c.channel + " · " + c.band + " (" + c.frequencyMHz + " MHz)", 0);
+        connKv.set("频宽", c.channelWidthMHz + " MHz", 0);
         connKv.set("速率 (TX/RX)", c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + " Mbps", UiKit.ACCENT_GREEN);
-        connKv.set("标准 / 加密", c.standard + " · " + c.security, 0);
-        connKv.set("同频干扰", coCh + " 个强同频 AP", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
+        connKv.set("标准", c.standard, 0);
+        connKv.set("加密", c.security, 0);
+        connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
         String qbssStr = (c.channelUtilPct >= 0 || c.stationCount >= 0)
                 ? String.format(Locale.US, "利用率 %d%% · 终端 %d", Math.max(0, c.channelUtilPct), Math.max(0, c.stationCount))
                 : "未广播";
         int qbssCol = c.channelUtilPct > 75 ? RFMath.COLOR_POOR
                 : (c.channelUtilPct > 50 ? RFMath.COLOR_FAIR : (c.channelUtilPct >= 0 ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB));
         connKv.set("QBSS 负载", qbssStr, qbssCol);
-        connKv.set("IP / 网关", c.ipv4 + " | " + c.gateway, 0);
+        connKv.set("IP", c.ipv4, 0);
+        connKv.set("网关", c.gateway, 0);
         connKv.set("DNS", c.dns, 0);
-        connKv.hideUnused("SSID", "BSSID", "信号", "信道 / 频宽", "速率 (TX/RX)", "标准 / 加密", "同频干扰", "QBSS 负载", "IP / 网关", "DNS");
+        connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "同频干扰", "QBSS 负载", "IP", "网关", "DNS");
     }
 
     private int countCoChannelAps(int channel, String band, String excludeBssid) {
@@ -699,17 +732,15 @@ public class WifiPageController {
     }
 
     private void renderApList() {
-        apListContainer.removeAllViews();
         if (latestAps.isEmpty()) {
             apSummaryTv.setText("0");
-            TextView tv = new TextView(ctx);
-            tv.setText("未发现热点（需开启定位权限）");
-            tv.setTextColor(UiKit.TEXT_SUB);
-            tv.setTextSize(11.5f);
-            tv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
-            apListContainer.addView(tv);
+            apEmptyTv.setVisibility(View.VISIBLE);
+            for (int i = 0; i < apRowPool.size(); i++) {
+                apRowPool.get(i).wrapper.setVisibility(View.GONE);
+            }
             return;
         }
+        apEmptyTv.setVisibility(View.GONE);
 
         int c24 = 0, c5 = 0, c6 = 0;
         List<Models.WifiApInfo> filtered = new ArrayList<>();
@@ -717,130 +748,154 @@ public class WifiPageController {
             if ("2.4G".equals(ap.band)) c24++;
             else if ("5G".equals(ap.band)) c5++;
             else if ("6G".equals(ap.band)) c6++;
-            if ("全部".equals(listBandFilter) || listBandFilter.equals(ap.band)) {
+            boolean is24 = "2.4G".equals(ap.band);
+            boolean is56 = "5G".equals(ap.band) || "6G".equals(ap.band);
+            if ((is24 && listShow24) || (is56 && listShow56)) {
                 filtered.add(ap);
             }
         }
-        apSummaryTv.setText(String.format(Locale.US, "%d (2.4:%d 5:%d 6:%d)", latestAps.size(), c24, c5, c6));
+        apSummaryTv.setText(String.format(Locale.US, "%d (2.4:%d 5/6:%d)", filtered.size(), c24, c5 + c6));
 
         List<Models.WifiApInfo> ordered;
-        if (!lockSsidSort) {
-            // 按信号强度降序排序
+        if (apSortMode == 0) {
             ordered = new ArrayList<>(filtered);
             Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
-        } else {
-            // Locked SSID: group by SSID, order groups by strongest RSSI in group, keep all individual AP rows intact!
+        } else if (apSortMode == 1) {
             Map<String, List<Models.WifiApInfo>> groups = new LinkedHashMap<>();
             for (Models.WifiApInfo ap : filtered) {
                 List<Models.WifiApInfo> g = groups.get(ap.ssid);
-                if (g == null) {
-                    g = new ArrayList<>();
-                    groups.put(ap.ssid, g);
-                }
+                if (g == null) { g = new ArrayList<>(); groups.put(ap.ssid, g); }
                 g.add(ap);
             }
             List<List<Models.WifiApInfo>> groupList = new ArrayList<>(groups.values());
-            for (List<Models.WifiApInfo> g : groupList) {
-                Collections.sort(g, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
-            }
+            for (List<Models.WifiApInfo> g : groupList) Collections.sort(g, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
             Collections.sort(groupList, (g1, g2) -> Integer.compare(g2.get(0).rssiDbm, g1.get(0).rssiDbm));
             ordered = new ArrayList<>(filtered.size());
-            for (List<Models.WifiApInfo> g : groupList) {
-                ordered.addAll(g);
+            for (List<Models.WifiApInfo> g : groupList) ordered.addAll(g);
+        } else {
+            Map<String, Models.WifiApInfo> bestBySsid = new LinkedHashMap<>();
+            for (Models.WifiApInfo ap : filtered) {
+                Models.WifiApInfo cur = bestBySsid.get(ap.ssid);
+                if (cur == null || ap.rssiDbm > cur.rssiDbm) bestBySsid.put(ap.ssid, ap);
             }
+            ordered = new ArrayList<>(bestBySsid.values());
+            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
         }
 
         int limit = Math.min(60, ordered.size());
         String prevSsid = null;
         for (int i = 0; i < limit; i++) {
-            final Models.WifiApInfo ap = ordered.get(i);
-            if (lockSsidSort && prevSsid != null && !prevSsid.equals(ap.ssid)) {
-                View sep = new View(ctx);
-                sep.setBackgroundColor(UiKit.BORDER_COLOR);
-                sep.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 1)));
-                apListContainer.addView(sep);
-            }
+            Models.WifiApInfo ap = ordered.get(i);
+            boolean showSep = (apSortMode == 1 && prevSsid != null && !prevSsid.equals(ap.ssid));
             prevSsid = ap.ssid;
-            apListContainer.addView(buildDenseApRow(ap, i));
+            ApRowHolder h;
+            if (i < apRowPool.size()) {
+                h = apRowPool.get(i);
+            } else {
+                h = createApRowHolder();
+                apRowPool.add(h);
+                apListContainer.addView(h.wrapper);
+            }
+            bindApRow(h, ap, i, showSep);
+        }
+        for (int i = limit; i < apRowPool.size(); i++) {
+            ApRowHolder h = apRowPool.get(i);
+            h.boundAp = null;
+            h.wrapper.setVisibility(View.GONE);
         }
     }
 
-    private View buildDenseApRow(final Models.WifiApInfo ap, int idx) {
+    private ApRowHolder createApRowHolder() {
+        LinearLayout wrapper = new LinearLayout(ctx);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+
+        View sep = new View(ctx);
+        sep.setBackgroundColor(UiKit.BORDER_COLOR);
+        sep.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 1)));
+        sep.setVisibility(View.GONE);
+        wrapper.addView(sep);
+
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         int ph = UiKit.dp(ctx, 5);
         int pv = UiKit.dp(ctx, 4);
         row.setPadding(ph, pv, ph, pv);
-        int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
-        row.setBackgroundColor(bg);
 
-        // Col 1: SSID + BSSID/Vendor
+        // Col 1: SSID + BSSID
         LinearLayout c1 = new LinearLayout(ctx);
         c1.setOrientation(LinearLayout.VERTICAL);
-        c1.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.4f));
-        boolean isTracked = ap.bssid != null && trackedBssids.contains(ap.bssid.toUpperCase(Locale.US));
+        c1.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.15f));
         TextView tSsid = new TextView(ctx);
-        tSsid.setText((ap.isConnected ? "● " : "") + ap.ssid + (isTracked ? " ★" : ""));
-        tSsid.setTextColor(ap.isConnected ? UiKit.ACCENT_GREEN : UiKit.TEXT_PRIMARY);
-        tSsid.setTextSize(11.5f);
+        tSsid.setTextSize(11f);
         tSsid.setTypeface(Typeface.DEFAULT_BOLD);
         tSsid.setSingleLine(true);
         tSsid.setEllipsize(TextUtils.TruncateAt.END);
         TextView tBssid = new TextView(ctx);
-        tBssid.setText(ap.bssid);
         tBssid.setTextColor(UiKit.TEXT_SUB);
-        tBssid.setTextSize(9.5f);
+        tBssid.setTextSize(9f);
         tBssid.setTypeface(Typeface.MONOSPACE);
         tBssid.setSingleLine(true);
         tBssid.setEllipsize(TextUtils.TruncateAt.END);
         c1.addView(tSsid);
         c1.addView(tBssid);
 
-        // Col 2: CH / BW
+        // Col 2: Channel / BW
         LinearLayout c2 = new LinearLayout(ctx);
         c2.setOrientation(LinearLayout.VERTICAL);
-        c2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f));
+        c2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
         TextView tCh = new TextView(ctx);
-        tCh.setText(String.valueOf(ap.channel));
         tCh.setTextColor(UiKit.ACCENT_CYAN);
         tCh.setTextSize(11f);
         tCh.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tCh.setGravity(Gravity.CENTER);
         TextView tBw = new TextView(ctx);
-        tBw.setText(ap.channelWidthMHz + "M");
         tBw.setTextColor(UiKit.TEXT_SUB);
-        tBw.setTextSize(9.5f);
+        tBw.setTextSize(9f);
         tBw.setTypeface(Typeface.MONOSPACE);
         tBw.setGravity(Gravity.CENTER);
         c2.addView(tCh);
         c2.addView(tBw);
 
-        // Col 3: RSSI / Band
+        // Col 3: Center Frequency / Band
+        LinearLayout cFreq = new LinearLayout(ctx);
+        cFreq.setOrientation(LinearLayout.VERTICAL);
+        cFreq.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f));
+        TextView tFreq = new TextView(ctx);
+        tFreq.setTextColor(UiKit.TEXT_PRIMARY);
+        tFreq.setTextSize(10.5f);
+        tFreq.setTypeface(Typeface.MONOSPACE);
+        tFreq.setGravity(Gravity.CENTER);
+        TextView tBand = new TextView(ctx);
+        tBand.setTextColor(UiKit.TEXT_SUB);
+        tBand.setTextSize(9f);
+        tBand.setTypeface(Typeface.MONOSPACE);
+        tBand.setGravity(Gravity.CENTER);
+        cFreq.addView(tFreq);
+        cFreq.addView(tBand);
+
+        // Col 4: RSSI
         LinearLayout c3 = new LinearLayout(ctx);
         c3.setOrientation(LinearLayout.VERTICAL);
-        c3.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f));
+        c3.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
         TextView tRssi = new TextView(ctx);
-        tRssi.setText(String.valueOf(ap.rssiDbm));
-        tRssi.setTextColor(RFMath.wifiRssiColor(ap.rssiDbm));
-        tRssi.setTextSize(12f);
+        tRssi.setTextSize(11.5f);
         tRssi.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         tRssi.setGravity(Gravity.END);
-        TextView tBand = new TextView(ctx);
-        tBand.setText(ap.band);
-        tBand.setTextColor(UiKit.TEXT_SUB);
-        tBand.setTextSize(9.5f);
-        tBand.setTypeface(Typeface.MONOSPACE);
-        tBand.setGravity(Gravity.END);
+        TextView tUnit = new TextView(ctx);
+        tUnit.setText("dBm");
+        tUnit.setTextColor(UiKit.TEXT_SUB);
+        tUnit.setTextSize(8.5f);
+        tUnit.setTypeface(Typeface.MONOSPACE);
+        tUnit.setGravity(Gravity.END);
         c3.addView(tRssi);
-        c3.addView(tBand);
+        c3.addView(tUnit);
 
-        // Col 4: Standard/Security + 11kvr/QBSS
+        // Col 5: Circled Standard + Security / 11kvr + QBSS
         LinearLayout c4 = new LinearLayout(ctx);
         c4.setOrientation(LinearLayout.VERTICAL);
-        c4.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        c4.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
         TextView tSec = new TextView(ctx);
-        tSec.setText(shortStandard(ap.standard) + " " + shortSecurity(ap.security));
         tSec.setTextColor(UiKit.TEXT_PRIMARY);
         tSec.setTextSize(10f);
         tSec.setTypeface(Typeface.MONOSPACE);
@@ -848,6 +903,50 @@ public class WifiPageController {
         tSec.setSingleLine(true);
         tSec.setEllipsize(TextUtils.TruncateAt.END);
         TextView tMeta = new TextView(ctx);
+        tMeta.setTextSize(9f);
+        tMeta.setTypeface(Typeface.MONOSPACE);
+        tMeta.setGravity(Gravity.END);
+        tMeta.setSingleLine(true);
+        c4.addView(tSec);
+        c4.addView(tMeta);
+
+        row.addView(c1);
+        row.addView(c2);
+        row.addView(cFreq);
+        row.addView(c3);
+        row.addView(c4);
+        wrapper.addView(row);
+
+        final ApRowHolder h = new ApRowHolder(wrapper, sep, row, tSsid, tBssid, tCh, tBw, tFreq, tBand, tRssi, tSec, tMeta);
+        row.setOnClickListener(v -> {
+            if (h.boundAp != null) showApDetailDialog(h.boundAp);
+        });
+        return h;
+    }
+
+    private void bindApRow(ApRowHolder h, Models.WifiApInfo ap, int idx, boolean showSep) {
+        h.boundAp = ap;
+        h.wrapper.setVisibility(View.VISIBLE);
+        h.sep.setVisibility(showSep ? View.VISIBLE : View.GONE);
+        int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+        h.row.setBackgroundColor(bg);
+
+        boolean isTracked = ap.bssid != null && trackedBssids.contains(ap.bssid.toUpperCase(Locale.US));
+        h.tSsid.setText((ap.isConnected ? "● " : "") + ap.ssid + (isTracked ? " ★" : ""));
+        h.tSsid.setTextColor(ap.isConnected ? UiKit.ACCENT_GREEN : UiKit.TEXT_PRIMARY);
+        h.tBssid.setText(ap.bssid);
+
+        h.tCh.setText(String.valueOf(ap.channel));
+        h.tBw.setText(ap.channelWidthMHz + "M");
+
+        int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
+        h.tFreq.setText(String.valueOf(cf));
+        h.tBand.setText(ap.band);
+
+        h.tRssi.setText(String.valueOf(ap.rssiDbm));
+        h.tRssi.setTextColor(RFMath.wifiRssiColor(ap.rssiDbm));
+
+        h.tSec.setText(shortStandard(ap.standard) + " " + shortSecurity(ap.security));
         StringBuilder meta = new StringBuilder();
         if (ap.has11k || ap.has11v || ap.has11r) {
             if (ap.has11k) meta.append("k");
@@ -859,30 +958,17 @@ public class WifiPageController {
             meta.append(ap.channelUtilPct).append("%");
             if (ap.stationCount >= 0) meta.append("/").append(ap.stationCount);
         }
-        tMeta.setText(meta.length() > 0 ? meta.toString() : "--");
-        tMeta.setTextColor(ap.channelUtilPct > 75 ? RFMath.COLOR_POOR
+        h.tMeta.setText(meta.length() > 0 ? meta.toString() : "--");
+        h.tMeta.setTextColor(ap.channelUtilPct > 75 ? RFMath.COLOR_POOR
                 : (ap.channelUtilPct > 50 ? RFMath.COLOR_FAIR : UiKit.TEXT_SUB));
-        tMeta.setTextSize(9.5f);
-        tMeta.setTypeface(Typeface.MONOSPACE);
-        tMeta.setGravity(Gravity.END);
-        tMeta.setSingleLine(true);
-        c4.addView(tSec);
-        c4.addView(tMeta);
-
-        row.addView(c1);
-        row.addView(c2);
-        row.addView(c3);
-        row.addView(c4);
-        row.setOnClickListener(v -> showApDetailDialog(ap));
-        return row;
     }
 
     private String shortStandard(String s) {
         if (s == null) return "";
-        if (s.contains("11be") || s.contains("Wi-Fi 7")) return "7";
-        if (s.contains("11ax") || s.contains("Wi-Fi 6")) return "6";
-        if (s.contains("11ac") || s.contains("Wi-Fi 5")) return "5";
-        if (s.contains("11n") || s.contains("Wi-Fi 4")) return "4";
+        if (s.contains("11be") || s.contains("Wi-Fi 7")) return "❼";
+        if (s.contains("11ax") || s.contains("Wi-Fi 6")) return "❻";
+        if (s.contains("11ac") || s.contains("Wi-Fi 5")) return "❺";
+        if (s.contains("11n") || s.contains("Wi-Fi 4")) return "❹";
         return "a/g";
     }
 
@@ -1012,8 +1098,7 @@ public class WifiPageController {
     private void showApDetailDialog(final Models.WifiApInfo ap) {
         int co = countCoChannelAps(ap.channel, ap.band, ap.bssid);
         double estDist = RFMath.estimateDistanceMeters(ap.rssiDbm, ap.frequencyMHz);
-        String vendorText = (ap.vendor == null || ap.vendor.isEmpty()) ? "未知" : ap.vendor;
-        if ("随机/虚拟MAC".equals(vendorText)) vendorText = "随机 / 本地管理 MAC";
+        String vendorText = ap.vendor != null ? ap.vendor : "";
 
         ScrollView sv = new ScrollView(ctx);
         sv.setBackgroundColor(UiKit.BG_DARK);
@@ -1029,7 +1114,7 @@ public class WifiPageController {
 
         addDetailSectionTitle(box, "射频参数");
         box.addView(UiKit.kvRow(ctx, "信号强度",
-                String.format(Locale.US, "%d dBm · %s · 约 %.1f m", ap.rssiDbm, RFMath.wifiRssiGrade(ap.rssiDbm), estDist),
+                String.format(Locale.US, "%d dBm · 约 %.1f m", ap.rssiDbm, estDist),
                 RFMath.wifiRssiColor(ap.rssiDbm)));
         box.addView(UiKit.kvRow(ctx, "频段 / 信道",
                 String.format(Locale.US, "%s · %d (%d MHz)", ap.band, ap.channel, ap.frequencyMHz), 0));

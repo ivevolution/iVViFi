@@ -140,6 +140,22 @@ public class WifiCollector {
     }
 
     @SuppressLint("MissingPermission")
+    @SuppressWarnings("deprecation")
+    public String getConnectedBssid() {
+        if (wm == null) return "";
+        try {
+            WifiInfo wi = callbackWifiInfo;
+            if (wi == null) wi = wm.getConnectionInfo();
+            if (wi == null) return "";
+            String bssid = wi.getBSSID();
+            if (bssid == null || "00:00:00:00:00:00".equals(bssid)) return "";
+            return bssid.toUpperCase(Locale.US);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     public List<Models.WifiApInfo> collectScanResults(String connectedBssid) {
         RFMath.initOuiAssets(this.ctx);
         List<Models.WifiApInfo> list = new ArrayList<>();

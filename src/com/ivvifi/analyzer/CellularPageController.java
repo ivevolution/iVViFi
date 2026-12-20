@@ -16,9 +16,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Page controller for Tab 1: 5G NR / 4G LTE / 3G / 2G Cellular Engineering Analysis.
- * Features simultaneous 5G NSA EN-DC anchor + NR SCG card, Dual-SIM switcher,
- * RSRP-sorted neighbors with intra/inter-freq badges, handoff log, and 3GPP band table.
+ * Page controller for Tab 1: 5G NR / 4G LTE / 3G / 2G cellular analysis.
  */
 public class CellularPageController {
 
@@ -35,11 +33,9 @@ public class CellularPageController {
     private final List<Button> subTabBtns = new ArrayList<>();
     private final List<View> subTabPanels = new ArrayList<>();
 
-    // SIM bar
     private LinearLayout simBar;
     private int selectedSubId = -1;
 
-    // Sub 0: Serving Cell & 5G SCG
     private UiKit.KpiTileHolder kpiRsrp, kpiSinr, kpiBand, kpiPci;
     private TextView overrideBadgeTv;
     private TextView statusNoteTv;
@@ -48,12 +44,23 @@ public class CellularPageController {
     private UiKit.KvTableHelper nrScgKv;
     private SignalChartView cellChart;
 
-    // Sub 1: Neighbors & Bar
     private CellBarView cellBarView;
     private TextView neighborHeaderTv;
     private LinearLayout neighborListContainer;
+    private TextView neighborEmptyTv;
+    private final List<NeighborRowHolder> neighborRowPool = new ArrayList<>();
 
-    // Sub 2: Handoff Log
+    private static final class NeighborRowHolder {
+        final LinearLayout row;
+        final TextView tTitle, tSub, tRsrp;
+        Models.CellData boundCell;
+        String boundFreqTag = "";
+
+        NeighborRowHolder(LinearLayout row, TextView tTitle, TextView tSub, TextView tRsrp) {
+            this.row = row; this.tTitle = tTitle; this.tSub = tSub; this.tRsrp = tRsrp;
+        }
+    }
+
     private LinearLayout handoffContainer;
     private final List<Models.CellEvent> handoffEvents = new ArrayList<>();
     private String lastCellKey = "";
@@ -81,11 +88,8 @@ public class CellularPageController {
         for (final CellularCollector.SimSlotInfo si : sims) {
             boolean act = (si.subId == currentSubId) || (currentSubId == -1 && sims.indexOf(si) == 0);
             Button b = UiKit.chipButton(ctx, "SIM" + si.slotNumber + " " + si.carrier, act);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (host != null) host.onSimSelected(si.subId);
-                }
+            b.setOnClickListener(v -> {
+                if (host != null) host.onSimSelected(si.subId);
             });
             simBar.addView(b);
         }
@@ -95,14 +99,12 @@ public class CellularPageController {
         LinearLayout container = new LinearLayout(ctx);
         container.setOrientation(LinearLayout.VERTICAL);
 
-        // Dual-SIM selector bar
         simBar = new LinearLayout(ctx);
         simBar.setOrientation(LinearLayout.HORIZONTAL);
         simBar.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
         simBar.setVisibility(View.GONE);
         container.addView(simBar);
 
-        // Sub-tab bar
         HorizontalScrollView hsv = new HorizontalScrollView(ctx);
         hsv.setHorizontalScrollBarEnabled(false);
         LinearLayout bar = new LinearLayout(ctx);
@@ -112,27 +114,17 @@ public class CellularPageController {
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             Button b = UiKit.chipButton(ctx, labels[i], i == 0);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    selectSubTab(idx);
-                }
-            });
+            b.setOnClickListener(v -> selectSubTab(idx));
             subTabBtns.add(b);
             bar.addView(b);
         }
         hsv.addView(bar);
         container.addView(hsv);
 
-        View p0 = buildServingPanel();
-        View p1 = buildNeighborPanel();
-        View p2 = buildHandoffPanel();
-        View p3 = buildBandRefPanel();
-
-        subTabPanels.add(p0);
-        subTabPanels.add(p1);
-        subTabPanels.add(p2);
-        subTabPanels.add(p3);
+        subTabPanels.add(buildServingPanel());
+        subTabPanels.add(buildNeighborPanel());
+        subTabPanels.add(buildHandoffPanel());
+        subTabPanels.add(buildBandRefPanel());
         for (int i = 0; i < subTabPanels.size(); i++) {
             subTabPanels.get(i).setVisibility(i == 0 ? View.VISIBLE : View.GONE);
             container.addView(subTabPanels.get(i));
@@ -157,7 +149,6 @@ public class CellularPageController {
         LinearLayout ll = new LinearLayout(ctx);
         ll.setOrientation(LinearLayout.VERTICAL);
 
-        // KPI row
         LinearLayout kpiRow = new LinearLayout(ctx);
         kpiRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
@@ -175,7 +166,6 @@ public class CellularPageController {
         kpiRow.addView(kpiPci.root);
         ll.addView(kpiRow);
 
-        // Override network type highlight banner (5G NSA / 5G SA / 5G+ / LTE-CA)
         overrideBadgeTv = new TextView(ctx);
         overrideBadgeTv.setTextColor(UiKit.BG_DARK);
         overrideBadgeTv.setTextSize(12f);
@@ -190,7 +180,6 @@ public class CellularPageController {
         overrideBadgeTv.setVisibility(View.GONE);
         ll.addView(overrideBadgeTv);
 
-        // Serving cell card
         LinearLayout card = UiKit.card(ctx);
         card.addView(UiKit.cardTitle(ctx, "主小区"));
         statusNoteTv = new TextView(ctx);
@@ -205,7 +194,6 @@ public class CellularPageController {
         servingKv = new UiKit.KvTableHelper(ctx, tbl);
         ll.addView(card);
 
-        // 5G NR SCG secondary serving cell card (shown automatically on 5G NSA EN-DC)
         nrScgCard = UiKit.card(ctx);
         TextView scgTitle = UiKit.cardTitle(ctx, "5G NR (SCG)");
         scgTitle.setTextColor(0xFFA855F7);
@@ -217,7 +205,6 @@ public class CellularPageController {
         nrScgCard.setVisibility(View.GONE);
         ll.addView(nrScgCard);
 
-        // RSRP / SINR Trend chart
         LinearLayout chartCard = UiKit.card(ctx);
         chartCard.addView(UiKit.cardTitle(ctx, "RSRP 趋势"));
         cellChart = new SignalChartView(ctx);
@@ -227,6 +214,12 @@ public class CellularPageController {
                 ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 155)));
         chartCard.addView(cellChart);
         ll.addView(chartCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "cell_serving", ll);
+        order.register("serving", "主小区", card);
+        order.register("nr_scg", "5G NR (SCG)", nrScgCard);
+        order.register("trend", "RSRP 趋势", chartCard);
+        order.applySavedOrder();
 
         return ll;
     }
@@ -252,8 +245,19 @@ public class CellularPageController {
         listCard.addView(neighborHeaderTv);
         neighborListContainer = new LinearLayout(ctx);
         neighborListContainer.setOrientation(LinearLayout.VERTICAL);
+        neighborEmptyTv = new TextView(ctx);
+        neighborEmptyTv.setText("暂无邻区数据");
+        neighborEmptyTv.setTextColor(UiKit.TEXT_SUB);
+        neighborEmptyTv.setTextSize(12f);
+        neighborEmptyTv.setVisibility(View.GONE);
+        neighborListContainer.addView(neighborEmptyTv);
         listCard.addView(neighborListContainer);
         ll.addView(listCard);
+
+        UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "cell_neighbors", ll);
+        order.register("bar", "信号对比", barCard);
+        order.register("list", "邻区列表", listCard);
+        order.applySavedOrder();
 
         return ll;
     }
@@ -268,13 +272,10 @@ public class CellularPageController {
         hdr.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = UiKit.cardTitle(ctx, "切换记录");
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button clearBtn = UiKit.chipButton(ctx, "清空日志", false);
-        clearBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                handoffEvents.clear();
-                renderHandoffLog();
-            }
+        Button clearBtn = UiKit.chipButton(ctx, "清空", false);
+        clearBtn.setOnClickListener(v -> {
+            handoffEvents.clear();
+            renderHandoffLog();
         });
         hdr.addView(title);
         hdr.addView(clearBtn);
@@ -294,19 +295,19 @@ public class CellularPageController {
         LinearLayout card = UiKit.card(ctx);
         card.addView(UiKit.cardTitle(ctx, "3GPP 频段"));
         String[][] rows = {
-            {"LTE B1 / NR n1",  "FDD  DL 2110-2170 | UL 1920-1980 MHz"},
-            {"LTE B3 / NR n3",  "FDD  DL 1805-1880 | UL 1710-1785 MHz"},
-            {"LTE B5 / NR n5",  "FDD  DL 869-894   | UL 824-849 MHz"},
-            {"LTE B8 / NR n8",  "FDD  DL 925-960   | UL 880-915 MHz"},
-            {"LTE B28 / NR n28","FDD  DL 758-803   | UL 703-748 MHz (700M)"},
-            {"LTE B34",         "TDD  2010-2025 MHz"},
-            {"LTE B38 / B41",   "TDD  2570-2620 / 2496-2690 MHz"},
-            {"LTE B39 / B40",   "TDD  1880-1920 / 2300-2400 MHz"},
-            {"NR n41",          "TDD  2496-2690 MHz (2.6GHz 广电/移动)"},
-            {"NR n78",          "TDD  3300-3800 MHz (3.5GHz 电信/联通)"},
-            {"NR n77",          "TDD  3300-4200 MHz"},
-            {"NR n79",          "TDD  4400-5000 MHz (4.9GHz 移动)"},
-            {"NR n257 / n258",  "TDD  26.5-29.5 / 24.25-27.5 GHz (mmWave)"}
+            {"LTE B1 / NR n1",   "FDD  DL 2110-2170 MHz\nUL 1920-1980 MHz"},
+            {"LTE B3 / NR n3",   "FDD  DL 1805-1880 MHz\nUL 1710-1785 MHz"},
+            {"LTE B5 / NR n5",   "FDD  DL 869-894 MHz\nUL 824-849 MHz"},
+            {"LTE B8 / NR n8",   "FDD  DL 925-960 MHz\nUL 880-915 MHz"},
+            {"LTE B28 / NR n28", "FDD  DL 758-803 MHz\nUL 703-748 MHz"},
+            {"LTE B34",          "TDD  2010-2025 MHz"},
+            {"LTE B38 / B41",    "TDD  2570-2620 MHz\n2496-2690 MHz"},
+            {"LTE B39 / B40",    "TDD  1880-1920 MHz\n2300-2400 MHz"},
+            {"NR n41",           "TDD  2496-2690 MHz"},
+            {"NR n78",           "TDD  3300-3800 MHz"},
+            {"NR n77",           "TDD  3300-4200 MHz"},
+            {"NR n79",           "TDD  4400-5000 MHz"},
+            {"NR n257 / n258",   "TDD  26.5-29.5 GHz\n24.25-27.5 GHz"}
         };
         for (String[] r : rows) {
             card.addView(UiKit.kvRow(ctx, r[0], r[1], 0));
@@ -339,12 +340,12 @@ public class CellularPageController {
     private void detectHandoff(Models.CellularSummary s) {
         if (s.servingCell == null) return;
         Models.CellData c = s.servingCell;
-        String key = c.rat + "|" + c.band + "|PCI:" + c.pci + "|CID:" + c.cellId;
+        String key = c.rat + " " + c.band + " PCI:" + c.pci + " CID:" + c.cellId;
         if (!lastCellKey.isEmpty() && !lastCellKey.equals(key)) {
             Models.CellEvent ev = new Models.CellEvent();
             ev.timeStr = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
-            ev.type = "小区切换";
-            ev.detail = lastCellKey + "  ->  " + key;
+            ev.type = "切换";
+            ev.detail = lastCellKey + "\n-> " + key;
             ev.gpsCoords = host != null ? host.getCurrentGpsShort() : "";
             handoffEvents.add(0, ev);
             if (handoffEvents.size() > 60) handoffEvents.remove(handoffEvents.size() - 1);
@@ -357,7 +358,7 @@ public class CellularPageController {
             case 0: renderServing(); break;
             case 1: renderNeighbors(); break;
             case 2: renderHandoffLog(); break;
-            case 3: break; // Static reference table
+            case 3: break;
         }
     }
 
@@ -367,8 +368,7 @@ public class CellularPageController {
 
         if (s.overrideNetTypeStr != null && !s.overrideNetTypeStr.isEmpty()) {
             overrideBadgeTv.setVisibility(View.VISIBLE);
-            overrideBadgeTv.setText("当前增强显示制式: " + s.overrideNetTypeStr
-                    + (s.nrScgCell != null ? " (EN-DC 4G+5G 双连接活跃)" : ""));
+            overrideBadgeTv.setText(s.overrideNetTypeStr + (s.nrScgCell != null ? " · EN-DC 双连接" : ""));
         } else {
             overrideBadgeTv.setVisibility(View.GONE);
         }
@@ -385,8 +385,11 @@ public class CellularPageController {
             kpiSinr.update("--", RFMath.COLOR_MUTED);
             kpiBand.update(s.networkTypeStr, RFMath.COLOR_MUTED);
             kpiPci.update("--", RFMath.COLOR_MUTED);
-            servingKv.set("运营商 / SIM", s.operatorName + " / " + s.simOperator, 0);
-            servingKv.set("数据网络制式", s.networkTypeStr + " (" + s.dataStateStr + ")", 0);
+            servingKv.set("运营商", s.operatorName, 0);
+            servingKv.set("SIM", s.simOperator, 0);
+            servingKv.set("制式", s.networkTypeStr, 0);
+            servingKv.set("数据状态", s.dataStateStr, 0);
+            servingKv.hideUnused("运营商", "SIM", "制式", "数据状态");
             nrScgCard.setVisibility(View.GONE);
             return;
         }
@@ -398,97 +401,174 @@ public class CellularPageController {
         kpiBand.update(c.band + " " + c.duplex, UiKit.ACCENT_CYAN);
         kpiPci.update(c.pci >= 0 ? String.valueOf(c.pci) : "--", UiKit.TEXT_PRIMARY);
 
-        servingKv.set("运营商 / PLMN", s.operatorName + " (" + c.plmn + ")" + (s.isRoaming ? " [漫游]" : ""), 0);
-        servingKv.set("制式 / 数据状态", c.rat + " · " + s.networkTypeStr + " (" + s.dataStateStr + ")", 0);
-        servingKv.set("频段 / 频点号", c.band + " (" + c.duplex + ") · ARFCN " + (c.arfcn >= 0 ? c.arfcn : "--"), 0);
-        servingKv.set("下行 / 上行频率", c.dlFreqMHz > 0
-                ? String.format(Locale.US, "%.1f / %.1f MHz", c.dlFreqMHz, c.ulFreqMHz) : "--", 0);
-        servingKv.set("PCI / TAC", (c.pci >= 0 ? c.pci : "--") + " / " + (c.tac >= 0 ? c.tac : "--"), 0);
+        List<String> usedKeys = new ArrayList<>();
+        putKv(servingKv, usedKeys, "运营商", s.operatorName + (s.isRoaming ? " [漫游]" : ""), 0);
+        putKv(servingKv, usedKeys, "PLMN", c.plmn != null && !c.plmn.isEmpty() ? c.plmn : "--", 0);
+        putKv(servingKv, usedKeys, "制式", c.rat + " (" + s.networkTypeStr + ")", 0);
+        putKv(servingKv, usedKeys, "数据状态", s.dataStateStr, 0);
+        putKv(servingKv, usedKeys, "频段", c.band + " (" + c.duplex + ")", 0);
+        putKv(servingKv, usedKeys, "ARFCN", c.arfcn >= 0 ? String.valueOf(c.arfcn) : "--", 0);
+        putKv(servingKv, usedKeys, "下行频率", c.dlFreqMHz > 0 ? String.format(Locale.US, "%.1f MHz", c.dlFreqMHz) : "--", 0);
+        putKv(servingKv, usedKeys, "上行频率", c.ulFreqMHz > 0 ? String.format(Locale.US, "%.1f MHz", c.ulFreqMHz) : "--", 0);
+        putKv(servingKv, usedKeys, "PCI", c.pci >= 0 ? String.valueOf(c.pci) : "--", 0);
+        putKv(servingKv, usedKeys, "TAC", c.tac >= 0 ? String.valueOf(c.tac) : "--", 0);
 
         if ("5G NR".equals(c.rat)) {
-            servingKv.set("5G NCI / gNB拆分", RFMath.formatNrNciSplit(c.cellId), UiKit.ACCENT_CYAN);
+            putKv(servingKv, usedKeys, "5G NCI", c.cellId >= 0 ? String.format(Locale.US, "%d\n0x%09X", c.cellId, c.cellId) : "--", UiKit.ACCENT_CYAN);
+            if (c.cellId >= 0) {
+                putKv(servingKv, usedKeys, "gNB (24/12)", ((c.cellId >> 12) & 0xFFFFFFL) + " / " + (c.cellId & 0xFFFL), 0);
+                putKv(servingKv, usedKeys, "gNB (22/14)", ((c.cellId >> 14) & 0x3FFFFFL) + " / " + (c.cellId & 0x3FFFL), 0);
+            }
         } else if ("4G LTE".equals(c.rat) && c.enbId >= 0) {
-            servingKv.set("CI / eNB-Sector", c.cellId + " (eNB:" + c.enbId + " / S:" + c.sectorId + ")", 0);
+            putKv(servingKv, usedKeys, "Cell ID", String.valueOf(c.cellId), 0);
+            putKv(servingKv, usedKeys, "eNB ID", String.valueOf(c.enbId), 0);
+            putKv(servingKv, usedKeys, "扇区 ID", String.valueOf(c.sectorId), 0);
         } else {
-            servingKv.set("Cell ID", c.cellId >= 0 ? String.valueOf(c.cellId) : "--", 0);
+            putKv(servingKv, usedKeys, "Cell ID", c.cellId >= 0 ? String.valueOf(c.cellId) : "--", 0);
         }
 
         String bwStr = c.bandwidthKhz > 0 ? String.format(Locale.US, "%.1f MHz", c.bandwidthKhz / 1000.0) : "--";
         if (s.caBandwidths != null && !s.caBandwidths.isEmpty()) bwStr = s.caBandwidths;
-        servingKv.set("载波带宽 / CA", bwStr, 0);
-        servingKv.set("RSRP / RSRQ", rsrpStr + " / " + (isValidRsrq(c.rsrq) ? c.rsrq + " dB" : "--"), RFMath.rsrpColor(c.rsrp));
-        servingKv.set("SINR / CQI", sinrStr + " / " + (c.cqi != Integer.MAX_VALUE && c.cqi >= 0 ? c.cqi : "--"), RFMath.sinrColor(c.sinr));
-        servingKv.set("TA 时间提前量", RFMath.formatTaDistance(c.rat, c.timingAdvance), 0);
+        putKv(servingKv, usedKeys, "带宽", bwStr, 0);
+        putKv(servingKv, usedKeys, "RSRP", rsrpStr, RFMath.rsrpColor(c.rsrp));
+        putKv(servingKv, usedKeys, "RSRQ", isValidRsrq(c.rsrq) ? c.rsrq + " dB" : "--", 0);
+        putKv(servingKv, usedKeys, "SINR", sinrStr, RFMath.sinrColor(c.sinr));
+        putKv(servingKv, usedKeys, "CQI", c.cqi != Integer.MAX_VALUE && c.cqi >= 0 ? String.valueOf(c.cqi) : "--", 0);
+        putKv(servingKv, usedKeys, "TA", RFMath.formatTaDistance(c.rat, c.timingAdvance), 0);
+        servingKv.hideUnused(usedKeys.toArray(new String[0]));
 
-        // 5G NR SCG card
         if (s.nrScgCell != null) {
             Models.CellData n = s.nrScgCell;
             nrScgCard.setVisibility(View.VISIBLE);
-            nrScgKv.set("5G 频段 / NR-ARFCN", n.band + " (" + n.duplex + ") · " + (n.arfcn >= 0 ? n.arfcn : "--"), 0xFFA855F7);
+            nrScgKv.set("频段", n.band + " (" + n.duplex + ")", 0xFFA855F7);
+            nrScgKv.set("NR-ARFCN", n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--", 0);
             nrScgKv.set("下行频率", n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2f MHz", n.dlFreqMHz) : "--", 0);
-            nrScgKv.set("5G PCI / TAC", (n.pci >= 0 ? n.pci : "--") + " / " + (n.tac >= 0 ? n.tac : "--"), 0);
-            nrScgKv.set("5G NCI / gNB拆分", RFMath.formatNrNciSplit(n.cellId), 0);
-            nrScgKv.set("SS-RSRP / SS-RSRQ",
-                    (isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--") + " / " + (isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--"),
-                    RFMath.rsrpColor(n.rsrp));
-            nrScgKv.set("SS-SINR / CSI-RSRP",
-                    (isValidSinr(n.sinr) ? n.sinr + " dB" : "--") + " / " + (isValidDbm(n.csiRsrp) ? n.csiRsrp + " dBm" : "--"),
-                    RFMath.sinrColor(n.sinr));
+            nrScgKv.set("PCI", n.pci >= 0 ? String.valueOf(n.pci) : "--", 0);
+            nrScgKv.set("TAC", n.tac >= 0 ? String.valueOf(n.tac) : "--", 0);
+            nrScgKv.set("5G NCI", n.cellId >= 0 ? String.format(Locale.US, "%d\n0x%09X", n.cellId, n.cellId) : "--", 0);
+            nrScgKv.set("gNB (24/12)", n.cellId >= 0 ? (((n.cellId >> 12) & 0xFFFFFFL) + " / " + (n.cellId & 0xFFFL)) : "--", 0);
+            nrScgKv.set("SS-RSRP", isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--", RFMath.rsrpColor(n.rsrp));
+            nrScgKv.set("SS-RSRQ", isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--", 0);
+            nrScgKv.set("SS-SINR", isValidSinr(n.sinr) ? n.sinr + " dB" : "--", RFMath.sinrColor(n.sinr));
+            nrScgKv.set("CSI-RSRP", isValidDbm(n.csiRsrp) ? n.csiRsrp + " dBm" : "--", 0);
         } else {
             nrScgCard.setVisibility(View.GONE);
         }
     }
 
+    private void putKv(UiKit.KvTableHelper kv, List<String> keys, String k, String v, int color) {
+        kv.set(k, v, color);
+        keys.add(k);
+    }
+
     private void renderNeighbors() {
         Models.CellularSummary s = latestSummary;
         cellBarView.update(s.servingCell, s.nrScgCell, s.neighborCells);
-        neighborListContainer.removeAllViews();
 
         int servingArfcn = s.servingCell != null ? s.servingCell.arfcn : -1;
-        neighborHeaderTv.setText("当前检测到邻区 " + s.neighborCells.size() + " 个（已按 RSRP 降序排序）");
+        neighborHeaderTv.setText("邻区 " + s.neighborCells.size() + " 个");
         if (s.neighborCells.isEmpty()) {
-            TextView tv = new TextView(ctx);
-            tv.setText("暂无邻区上报（部分芯片或省电状态下需稍候）");
-            tv.setTextColor(UiKit.TEXT_SUB);
-            tv.setTextSize(12f);
-            neighborListContainer.addView(tv);
+            neighborEmptyTv.setVisibility(View.VISIBLE);
+            for (int i = 0; i < neighborRowPool.size(); i++) {
+                NeighborRowHolder h = neighborRowPool.get(i);
+                h.boundCell = null;
+                h.row.setVisibility(View.GONE);
+            }
             return;
         }
+        neighborEmptyTv.setVisibility(View.GONE);
         int limit = Math.min(25, s.neighborCells.size());
         for (int i = 0; i < limit; i++) {
-            final Models.CellData n = s.neighborCells.get(i);
+            Models.CellData n = s.neighborCells.get(i);
             String freqTag = (servingArfcn > 0 && n.arfcn > 0)
                     ? (n.arfcn == servingArfcn ? "[同频]" : "[异频]")
                     : "";
-            String k = String.format(Locale.US, "%s %s %s PCI:%s",
-                    freqTag, n.rat, n.band, n.pci >= 0 ? String.valueOf(n.pci) : "--");
-            String v = (isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--")
-                    + " | ARFCN:" + (n.arfcn >= 0 ? n.arfcn : "--");
-            LinearLayout row = UiKit.kvRow(ctx, k, v, RFMath.rsrpColor(n.rsrp));
-            row.setPadding(UiKit.dp(ctx, 4), UiKit.dp(ctx, 5), UiKit.dp(ctx, 4), UiKit.dp(ctx, 5));
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View vw) {
-                    String detail = String.format(Locale.US,
-                            "制式: %s (%s)\n频段: %s (%s)\nARFCN: %d\n下行频率: %.2f MHz\n" +
-                            "PCI: %d\nTAC: %d\nCell ID: %d\nRSRP: %s\nRSRQ: %s\nSINR: %s",
-                            n.rat, freqTag, n.band, n.duplex, n.arfcn, n.dlFreqMHz,
-                            n.pci, n.tac, n.cellId,
-                            isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--",
-                            isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--",
-                            isValidSinr(n.sinr) ? n.sinr + " dB" : "--");
-                    UiKit.showDetailDialog(ctx, "邻区工程详情", detail);
-                }
-            });
-            neighborListContainer.addView(row);
+            NeighborRowHolder h;
+            if (i < neighborRowPool.size()) {
+                h = neighborRowPool.get(i);
+            } else {
+                h = createNeighborRowHolder();
+                neighborRowPool.add(h);
+                neighborListContainer.addView(h.row);
+            }
+            h.boundCell = n;
+            h.boundFreqTag = freqTag;
+            h.row.setVisibility(View.VISIBLE);
+            h.row.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+            h.tTitle.setText(String.format(Locale.US, "%s%s %s",
+                    freqTag.isEmpty() ? "" : freqTag + " ", n.rat, n.band));
+            h.tSub.setText(String.format(Locale.US, "PCI %s · ARFCN %s",
+                    n.pci >= 0 ? String.valueOf(n.pci) : "--",
+                    n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--"));
+            h.tRsrp.setText(isValidDbm(n.rsrp) ? (n.rsrp + " dBm") : "--");
+            h.tRsrp.setTextColor(RFMath.rsrpColor(n.rsrp));
         }
+        for (int i = limit; i < neighborRowPool.size(); i++) {
+            NeighborRowHolder h = neighborRowPool.get(i);
+            h.boundCell = null;
+            h.row.setVisibility(View.GONE);
+        }
+    }
+
+    private NeighborRowHolder createNeighborRowHolder() {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int ph = UiKit.dp(ctx, 6);
+        int pv = UiKit.dp(ctx, 5);
+        row.setPadding(ph, pv, ph, pv);
+
+        LinearLayout left = new LinearLayout(ctx);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f));
+        TextView tTitle = new TextView(ctx);
+        tTitle.setTextColor(UiKit.TEXT_PRIMARY);
+        tTitle.setTextSize(11.5f);
+        tTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tTitle.setSingleLine(true);
+        TextView tSub = new TextView(ctx);
+        tSub.setTextColor(UiKit.TEXT_SUB);
+        tSub.setTextSize(10f);
+        tSub.setTypeface(Typeface.MONOSPACE);
+        tSub.setSingleLine(true);
+        left.addView(tTitle);
+        left.addView(tSub);
+
+        TextView tRsrp = new TextView(ctx);
+        tRsrp.setTextSize(12f);
+        tRsrp.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tRsrp.setGravity(Gravity.END);
+        tRsrp.setSingleLine(true);
+        tRsrp.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f));
+
+        row.addView(left);
+        row.addView(tRsrp);
+        final NeighborRowHolder h = new NeighborRowHolder(row, tTitle, tSub, tRsrp);
+        row.setOnClickListener(vw -> {
+            Models.CellData n = h.boundCell;
+            if (n == null) return;
+            String freqTag = h.boundFreqTag;
+            StringBuilder sb = new StringBuilder();
+            sb.append("制式: ").append(n.rat).append(freqTag.isEmpty() ? "" : " " + freqTag).append('\n');
+            sb.append("频段: ").append(n.band).append(" (").append(n.duplex).append(")\n");
+            sb.append("ARFCN: ").append(n.arfcn >= 0 ? n.arfcn : "--").append('\n');
+            sb.append("下行频率: ").append(n.dlFreqMHz > 0 ? String.format(Locale.US, "%.2f MHz", n.dlFreqMHz) : "--").append('\n');
+            sb.append("PCI: ").append(n.pci >= 0 ? n.pci : "--").append('\n');
+            sb.append("TAC: ").append(n.tac >= 0 ? n.tac : "--").append('\n');
+            sb.append("Cell ID: ").append(n.cellId >= 0 ? n.cellId : "--").append('\n');
+            sb.append("RSRP: ").append(isValidDbm(n.rsrp) ? n.rsrp + " dBm" : "--").append('\n');
+            sb.append("RSRQ: ").append(isValidRsrq(n.rsrq) ? n.rsrq + " dB" : "--").append('\n');
+            sb.append("SINR: ").append(isValidSinr(n.sinr) ? n.sinr + " dB" : "--");
+            UiKit.showDetailDialog(ctx, "邻区详情", sb.toString());
+        });
+        return h;
     }
 
     private void renderHandoffLog() {
         handoffContainer.removeAllViews();
         if (handoffEvents.isEmpty()) {
             TextView tv = new TextView(ctx);
-            tv.setText("暂无基站切换记录（移动位置发生 PCI/小区/制式切换后自动记录）");
+            tv.setText("暂无切换记录");
             tv.setTextColor(UiKit.TEXT_SUB);
             tv.setTextSize(12f);
             handoffContainer.addView(tv);

@@ -188,11 +188,23 @@ public final class RFMath {
 
     // Offline OUI lookup
 
+    private static final class OuiTable {
+        final byte[] strPool;
+        final int[] vendorOffsets;
+        final int[] keys;
+        final char[] idxs;
+
+        OuiTable(byte[] strPool, int[] vendorOffsets, int[] keys, char[] idxs) {
+            this.strPool = strPool;
+            this.vendorOffsets = vendorOffsets;
+            this.keys = keys;
+            this.idxs = idxs;
+        }
+    }
+
     private static final Object OUI_LOCK = new Object();
     private static volatile boolean ouiAssetsLoaded = false;
-    private static volatile String[] ouiVendors = null;
-    private static volatile int[] ouiKeys = null;
-    private static volatile char[] ouiIdx = null;
+    private static volatile OuiTable ouiTable = null;
 
     private static int readVarint(byte[] data, int[] pos) {
         int res = 0, shift = 0;
@@ -217,13 +229,15 @@ public final class RFMath {
                 byte[] data = baos.toByteArray();
                 int[] pos = new int[]{0};
                 int vCount = readVarint(data, pos);
-                String[] vendors = new String[vCount];
+                int poolStart = pos[0];
+                int[] vendorOffsets = new int[vCount];
                 for (int i = 0; i < vCount; i++) {
-                    int start = pos[0];
+                    vendorOffsets[i] = pos[0] - poolStart;
                     while (pos[0] < data.length && data[pos[0]] != 0) pos[0]++;
-                    vendors[i] = new String(data, start, pos[0] - start, StandardCharsets.UTF_8);
                     if (pos[0] < data.length) pos[0]++;
                 }
+                int poolEnd = pos[0];
+                byte[] strPool = Arrays.copyOfRange(data, poolStart, poolEnd);
                 int eCount = readVarint(data, pos);
                 int[] keys = new int[eCount];
                 char[] idxs = new char[eCount];
@@ -235,9 +249,7 @@ public final class RFMath {
                 for (int i = 0; i < eCount; i++) {
                     idxs[i] = (char) readVarint(data, pos);
                 }
-                ouiVendors = vendors;
-                ouiKeys = keys;
-                ouiIdx = idxs;
+                ouiTable = new OuiTable(strPool, vendorOffsets, keys, idxs);
                 ouiAssetsLoaded = true;
                 DiagLog.log("OUI", "已加载二进制 OUI 厂商库: " + eCount + " 条");
             } catch (Throwable t) {
@@ -248,8 +260,8 @@ public final class RFMath {
     }
 
     public static int getOuiCount() {
-        int[] k = ouiKeys;
-        return k != null ? k.length : 0;
+        OuiTable t = ouiTable;
+        return t != null ? t.keys.length : 0;
     }
 
     public static String lookupOuiVendor(String bssid) {
@@ -263,18 +275,20 @@ public final class RFMath {
             if (d >= 0) { val = (val << 4) | d; nibbles++; }
         }
         if (nibbles < 6) return "";
-        int[] keys = ouiKeys;
-        char[] idxs = ouiIdx;
-        String[] vendors = ouiVendors;
-        if (keys != null && idxs != null && vendors != null) {
-            int hit = Arrays.binarySearch(keys, val);
+        OuiTable t = ouiTable;
+        if (t != null) {
+            int hit = Arrays.binarySearch(t.keys, val);
             if (hit >= 0) {
-                int vi = idxs[hit];
-                if (vi < vendors.length) return vendors[vi];
+                int vi = t.idxs[hit];
+                if (vi < t.vendorOffsets.length) {
+                    int start = t.vendorOffsets[vi];
+                    int end = start;
+                    byte[] pool = t.strPool;
+                    while (end < pool.length && pool[end] != 0) end++;
+                    return new String(pool, start, end - start, StandardCharsets.UTF_8);
+                }
             }
         }
-        int firstByte = (val >> 16) & 0xFF;
-        if ((firstByte & 0x02) != 0) return "随机/虚拟MAC";
         return "";
     }
 
