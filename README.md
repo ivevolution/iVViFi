@@ -3,7 +3,6 @@
 离线 Android 无线射频与设备诊断工具。纯原生 Java + Android SDK 实现，零第三方依赖，无 `INTERNET` 权限。
 
 - 包名：`com.ivvifi.analyzer`
-- 版本：`0.1.0`
 - 系统要求：Android 8.0 – 15（API 26 – 35）
 - APK 体积：约 390 KB（含 40,464 条离线 OUI 厂商库）
 
