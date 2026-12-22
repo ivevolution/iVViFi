@@ -45,7 +45,7 @@ public class GnssPageController implements LocationListener, SensorEventListener
         void onNewLocationFix(Models.GnssFixInfo fix);
         List<Models.TrackPoint> getTrackPoints();
         boolean isGnssTabVisible();
-        void onGnssDataRefreshed();
+        void onGnssDataRefreshed(long dataTimeMs);
     }
 
     private final Context ctx;
@@ -79,7 +79,7 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private TextView satSummaryTv;
     private LinearLayout satListContainer;
     private TextView satEmptyTv;
-    private final List<SatRowHolder> satRowPool = new ArrayList<>();
+    private UiKit.VirtualListHelper<Models.GnssSatInfo, SatRowHolder> satVirtualList;
 
     private static final class SatRowHolder {
         final LinearLayout row;
@@ -107,6 +107,10 @@ public class GnssPageController implements LocationListener, SensorEventListener
 
     public View getView() {
         return root;
+    }
+
+    public void attachScrollView(android.widget.ScrollView sv) {
+        if (satVirtualList != null) satVirtualList.attachScrollView(sv);
     }
 
     public Models.GnssFixInfo getLatestGnss() {
@@ -233,7 +237,9 @@ public class GnssPageController implements LocationListener, SensorEventListener
                         latestGnss.satUsed = used;
                         latestGnss.satellites = list;
                         if (host != null) {
-                            host.onGnssDataRefreshed();
+                            long t = (latestGnss.hasFix && latestGnss.timeMs > 0L)
+                                    ? latestGnss.timeMs : System.currentTimeMillis();
+                            host.onGnssDataRefreshed(t);
                             if (host.isGnssTabVisible()) renderCurrentSubTab();
                         }
                     } catch (Throwable t) {
@@ -272,11 +278,12 @@ public class GnssPageController implements LocationListener, SensorEventListener
             if (Build.VERSION.SDK_INT >= 26) latestGnss.verticalAccuracyM = loc.getVerticalAccuracyMeters();
             latestGnss.speedMps = loc.getSpeed();
             latestGnss.bearingDeg = loc.getBearing();
-            latestGnss.timeMs = loc.getTime();
+            long locTime = loc.getTime() > 0L ? loc.getTime() : System.currentTimeMillis();
+            latestGnss.timeMs = locTime;
             latestGnss.provider = loc.getProvider();
             if (host != null) {
                 host.onNewLocationFix(latestGnss);
-                host.onGnssDataRefreshed();
+                host.onGnssDataRefreshed(locTime);
                 if (host.isGnssTabVisible()) renderCurrentSubTab();
             }
         } catch (Throwable t) {
@@ -402,21 +409,31 @@ public class GnssPageController implements LocationListener, SensorEventListener
 
         listCard.addView(buildSatTableHeader());
 
-        satListContainer = new LinearLayout(ctx);
-        satListContainer.setOrientation(LinearLayout.VERTICAL);
         satEmptyTv = new TextView(ctx);
         satEmptyTv.setText("暂无可见卫星");
         satEmptyTv.setTextColor(UiKit.TEXT_SUB);
         satEmptyTv.setTextSize(11.5f);
         satEmptyTv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
         satEmptyTv.setVisibility(View.GONE);
-        satListContainer.addView(satEmptyTv);
+        listCard.addView(satEmptyTv);
+
+        satListContainer = new LinearLayout(ctx);
+        satListContainer.setOrientation(LinearLayout.VERTICAL);
         listCard.addView(satListContainer);
+        satVirtualList = new UiKit.VirtualListHelper<>(
+                ctx, satListContainer, UiKit.dp(ctx, 28),
+                new UiKit.VirtualListHelper.Adapter<Models.GnssSatInfo, SatRowHolder>() {
+                    @Override public SatRowHolder createHolder(ViewGroup parent) { return createSatRowHolder(); }
+                    @Override public View getRootView(SatRowHolder h) { return h.row; }
+                    @Override public void bindHolder(SatRowHolder h, Models.GnssSatInfo s, int pos) { bindSatRow(h, s, pos); }
+                    @Override public void unbindHolder(SatRowHolder h) { h.boundSat = null; }
+                });
         ll.addView(listCard);
 
         UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "gnss_sat", ll);
         order.register("snr", "载噪比", barCard);
         order.register("list", "卫星列表", listCard);
+        order.setOnOrderChanged(() -> { if (satVirtualList != null) satVirtualList.syncViewport(); });
         order.applySavedOrder();
 
         return ll;
@@ -599,33 +616,10 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private void renderSatellites() {
         snrBarView.setSatellites(latestGnss.satellites);
         satSummaryTv.setText(latestGnss.satUsed + "/" + latestGnss.satVisible);
-        if (latestGnss.satellites.isEmpty()) {
-            satEmptyTv.setVisibility(View.VISIBLE);
-            for (int i = 0; i < satRowPool.size(); i++) {
-                SatRowHolder h = satRowPool.get(i);
-                h.boundSat = null;
-                h.row.setVisibility(View.GONE);
-            }
-            return;
-        }
-        satEmptyTv.setVisibility(View.GONE);
-        int limit = Math.min(48, latestGnss.satellites.size());
-        for (int i = 0; i < limit; i++) {
-            Models.GnssSatInfo s = latestGnss.satellites.get(i);
-            SatRowHolder h;
-            if (i < satRowPool.size()) {
-                h = satRowPool.get(i);
-            } else {
-                h = createSatRowHolder();
-                satRowPool.add(h);
-                satListContainer.addView(h.row);
-            }
-            bindSatRow(h, s, i);
-        }
-        for (int i = limit; i < satRowPool.size(); i++) {
-            SatRowHolder h = satRowPool.get(i);
-            h.boundSat = null;
-            h.row.setVisibility(View.GONE);
+        satEmptyTv.setVisibility(latestGnss.satellites.isEmpty() ? View.VISIBLE : View.GONE);
+        if (satVirtualList != null) {
+            satVirtualList.setItems(latestGnss.satellites);
+            satVirtualList.syncViewportAsync();
         }
     }
 

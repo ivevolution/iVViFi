@@ -231,14 +231,14 @@ public class SnapshotManager {
     }
 
     public static String getAppVersion(Context ctx) {
-        if (ctx == null) return "0.1.2";
+        if (ctx == null) return "0.1.3";
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
                 return pi.versionName;
             }
         } catch (Throwable ignored) {}
-        return "0.1.2";
+        return "0.1.3";
     }
 
     public static String xmlEsc(String s) {

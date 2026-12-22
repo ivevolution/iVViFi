@@ -48,7 +48,8 @@ public class CellularPageController {
     private TextView neighborHeaderTv;
     private LinearLayout neighborListContainer;
     private TextView neighborEmptyTv;
-    private final List<NeighborRowHolder> neighborRowPool = new ArrayList<>();
+    private UiKit.VirtualListHelper<Models.CellData, NeighborRowHolder> neighborVirtualList;
+    private int currentServingArfcn = -1;
 
     private static final class NeighborRowHolder {
         final LinearLayout row;
@@ -75,6 +76,10 @@ public class CellularPageController {
 
     public View getView() {
         return root;
+    }
+
+    public void attachScrollView(android.widget.ScrollView sv) {
+        if (neighborVirtualList != null) neighborVirtualList.attachScrollView(sv);
     }
 
     public void updateSimSlots(List<CellularCollector.SimSlotInfo> sims, int currentSubId) {
@@ -243,20 +248,30 @@ public class CellularPageController {
         neighborHeaderTv.setTextSize(11f);
         neighborHeaderTv.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
         listCard.addView(neighborHeaderTv);
-        neighborListContainer = new LinearLayout(ctx);
-        neighborListContainer.setOrientation(LinearLayout.VERTICAL);
         neighborEmptyTv = new TextView(ctx);
         neighborEmptyTv.setText("暂无邻区数据");
         neighborEmptyTv.setTextColor(UiKit.TEXT_SUB);
         neighborEmptyTv.setTextSize(12f);
         neighborEmptyTv.setVisibility(View.GONE);
-        neighborListContainer.addView(neighborEmptyTv);
+        listCard.addView(neighborEmptyTv);
+
+        neighborListContainer = new LinearLayout(ctx);
+        neighborListContainer.setOrientation(LinearLayout.VERTICAL);
         listCard.addView(neighborListContainer);
+        neighborVirtualList = new UiKit.VirtualListHelper<>(
+                ctx, neighborListContainer, UiKit.dp(ctx, 44),
+                new UiKit.VirtualListHelper.Adapter<Models.CellData, NeighborRowHolder>() {
+                    @Override public NeighborRowHolder createHolder(ViewGroup parent) { return createNeighborRowHolder(); }
+                    @Override public View getRootView(NeighborRowHolder h) { return h.row; }
+                    @Override public void bindHolder(NeighborRowHolder h, Models.CellData n, int pos) { bindNeighborRow(h, n, pos); }
+                    @Override public void unbindHolder(NeighborRowHolder h) { h.boundCell = null; }
+                });
         ll.addView(listCard);
 
         UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "cell_neighbors", ll);
         order.register("bar", "信号对比", barCard);
         order.register("list", "邻区列表", listCard);
+        order.setOnOrderChanged(() -> { if (neighborVirtualList != null) neighborVirtualList.syncViewport(); });
         order.applySavedOrder();
 
         return ll;
@@ -465,49 +480,29 @@ public class CellularPageController {
         Models.CellularSummary s = latestSummary;
         cellBarView.update(s.servingCell, s.nrScgCell, s.neighborCells);
 
-        int servingArfcn = s.servingCell != null ? s.servingCell.arfcn : -1;
+        currentServingArfcn = s.servingCell != null ? s.servingCell.arfcn : -1;
         neighborHeaderTv.setText("邻区 " + s.neighborCells.size() + " 个");
-        if (s.neighborCells.isEmpty()) {
-            neighborEmptyTv.setVisibility(View.VISIBLE);
-            for (int i = 0; i < neighborRowPool.size(); i++) {
-                NeighborRowHolder h = neighborRowPool.get(i);
-                h.boundCell = null;
-                h.row.setVisibility(View.GONE);
-            }
-            return;
+        neighborEmptyTv.setVisibility(s.neighborCells.isEmpty() ? View.VISIBLE : View.GONE);
+        if (neighborVirtualList != null) {
+            neighborVirtualList.setItems(s.neighborCells);
+            neighborVirtualList.syncViewportAsync();
         }
-        neighborEmptyTv.setVisibility(View.GONE);
-        int limit = Math.min(25, s.neighborCells.size());
-        for (int i = 0; i < limit; i++) {
-            Models.CellData n = s.neighborCells.get(i);
-            String freqTag = (servingArfcn > 0 && n.arfcn > 0)
-                    ? (n.arfcn == servingArfcn ? "[同频]" : "[异频]")
-                    : "";
-            NeighborRowHolder h;
-            if (i < neighborRowPool.size()) {
-                h = neighborRowPool.get(i);
-            } else {
-                h = createNeighborRowHolder();
-                neighborRowPool.add(h);
-                neighborListContainer.addView(h.row);
-            }
-            h.boundCell = n;
-            h.boundFreqTag = freqTag;
-            h.row.setVisibility(View.VISIBLE);
-            h.row.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
-            h.tTitle.setText(String.format(Locale.US, "%s%s %s",
-                    freqTag.isEmpty() ? "" : freqTag + " ", n.rat, n.band));
-            h.tSub.setText(String.format(Locale.US, "PCI %s · ARFCN %s",
-                    n.pci >= 0 ? String.valueOf(n.pci) : "--",
-                    n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--"));
-            h.tRsrp.setText(isValidDbm(n.rsrp) ? (n.rsrp + "dBm") : "--");
-            h.tRsrp.setTextColor(RFMath.rsrpColor(n.rsrp));
-        }
-        for (int i = limit; i < neighborRowPool.size(); i++) {
-            NeighborRowHolder h = neighborRowPool.get(i);
-            h.boundCell = null;
-            h.row.setVisibility(View.GONE);
-        }
+    }
+
+    private void bindNeighborRow(NeighborRowHolder h, Models.CellData n, int i) {
+        String freqTag = (currentServingArfcn > 0 && n.arfcn > 0)
+                ? (n.arfcn == currentServingArfcn ? "[同频]" : "[异频]")
+                : "";
+        h.boundCell = n;
+        h.boundFreqTag = freqTag;
+        h.row.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+        h.tTitle.setText(String.format(Locale.US, "%s%s %s",
+                freqTag.isEmpty() ? "" : freqTag + " ", n.rat, n.band));
+        h.tSub.setText(String.format(Locale.US, "PCI %s · ARFCN %s",
+                n.pci >= 0 ? String.valueOf(n.pci) : "--",
+                n.arfcn >= 0 ? String.valueOf(n.arfcn) : "--"));
+        h.tRsrp.setText(isValidDbm(n.rsrp) ? (n.rsrp + "dBm") : "--");
+        h.tRsrp.setTextColor(RFMath.rsrpColor(n.rsrp));
     }
 
     private NeighborRowHolder createNeighborRowHolder() {

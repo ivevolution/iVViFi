@@ -2,6 +2,7 @@ package com.ivvifi.analyzer;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
@@ -11,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -51,6 +53,7 @@ public class WifiPageController {
 
     // Sub 0: 概览 (主要参数 -> 信号趋势 -> 信道 -> AP列表)
     private UiKit.KvTableHelper connKv;
+    private Button scanIntervalBtn;
     private SignalChartView wifiChart;
     private Button trackApBtn;
     private final LinkedHashSet<String> trackedBssids = new LinkedHashSet<>();
@@ -75,7 +78,8 @@ public class WifiPageController {
     private TextView apSummaryTv;
     private LinearLayout apListContainer;
     private TextView apEmptyTv;
-    private final List<ApRowHolder> apRowPool = new ArrayList<>();
+    private UiKit.VirtualListHelper<Models.WifiApInfo, ApRowHolder> apVirtualList;
+    private List<Models.WifiApInfo> currentOrderedAps = Collections.emptyList();
 
     private static final class ApRowHolder {
         final LinearLayout wrapper;
@@ -117,6 +121,10 @@ public class WifiPageController {
 
     public View getView() {
         return root;
+    }
+
+    public void attachScrollView(android.widget.ScrollView sv) {
+        if (apVirtualList != null) apVirtualList.attachScrollView(sv);
     }
 
     public void shutdown() {
@@ -177,9 +185,14 @@ public class WifiPageController {
         hdrRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = UiKit.cardTitle(ctx, "连接信息");
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        scanIntervalBtn = UiKit.chipButton(ctx, "", false);
+        scanIntervalBtn.setTextColor(UiKit.ACCENT_CYAN);
+        scanIntervalBtn.setOnClickListener(v -> showScanIntervalDialog());
+        updateScanIntervalButton();
         Button scanBtn = UiKit.chipButton(ctx, "扫描", false);
         scanBtn.setOnClickListener(v -> { if (host != null) host.onTriggerWifiScan(); });
         hdrRow.addView(title);
+        hdrRow.addView(scanIntervalBtn);
         hdrRow.addView(scanBtn);
         connCard.addView(hdrRow);
 
@@ -299,11 +312,16 @@ public class WifiPageController {
         listHdr.addView(apSummaryTv);
         listCard.addView(listHdr);
 
+        LinearLayout ctrlBar = new LinearLayout(ctx);
+        ctrlBar.setOrientation(LinearLayout.HORIZONTAL);
+        ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
+        ctrlBar.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
+
         HorizontalScrollView ctrlHsv = new HorizontalScrollView(ctx);
         ctrlHsv.setHorizontalScrollBarEnabled(false);
+        ctrlHsv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout ctrlRow = new LinearLayout(ctx);
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
-        ctrlRow.setPadding(0, 0, 0, UiKit.dp(ctx, 6));
 
         btnSortRssi = UiKit.chipButton(ctx, "信号", true);
         btnSortSsid = UiKit.chipButton(ctx, "SSID", false);
@@ -333,21 +351,44 @@ public class WifiPageController {
         ctrlRow.addView(btnList56);
         updateListBandButtons();
         ctrlHsv.addView(ctrlRow);
-        listCard.addView(ctrlHsv);
+        ctrlBar.addView(ctrlHsv);
+
+        Button btnListDetail = UiKit.chipButton(ctx, "详细", false);
+        btnListDetail.setTextColor(UiKit.ACCENT_CYAN);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLp.setMargins(UiKit.dp(ctx, 4), 0, 0, 0);
+        btnListDetail.setLayoutParams(dLp);
+        btnListDetail.setOnClickListener(v -> openDetailedApPage());
+        ctrlBar.addView(btnListDetail);
+        listCard.addView(ctrlBar);
 
         // AP table header
         listCard.addView(buildApTableHeader());
 
-        apListContainer = new LinearLayout(ctx);
-        apListContainer.setOrientation(LinearLayout.VERTICAL);
         apEmptyTv = new TextView(ctx);
         apEmptyTv.setText("未发现热点（需开启定位权限）");
         apEmptyTv.setTextColor(UiKit.TEXT_SUB);
         apEmptyTv.setTextSize(11.5f);
         apEmptyTv.setPadding(0, UiKit.dp(ctx, 8), 0, 0);
         apEmptyTv.setVisibility(View.GONE);
-        apListContainer.addView(apEmptyTv);
+        listCard.addView(apEmptyTv);
+
+        apListContainer = new LinearLayout(ctx);
+        apListContainer.setOrientation(LinearLayout.VERTICAL);
         listCard.addView(apListContainer);
+        apVirtualList = new UiKit.VirtualListHelper<>(
+                ctx, apListContainer, UiKit.dp(ctx, 44),
+                new UiKit.VirtualListHelper.Adapter<Models.WifiApInfo, ApRowHolder>() {
+                    @Override public ApRowHolder createHolder(ViewGroup parent) { return createApRowHolder(); }
+                    @Override public View getRootView(ApRowHolder h) { return h.wrapper; }
+                    @Override public void bindHolder(ApRowHolder h, Models.WifiApInfo ap, int pos) {
+                        boolean showSep = (apSortMode == 1 && pos > 0 && pos < currentOrderedAps.size()
+                                && !TextUtils.equals(currentOrderedAps.get(pos - 1).ssid, ap.ssid));
+                        bindApRow(h, ap, pos, showSep);
+                    }
+                    @Override public void unbindHolder(ApRowHolder h) { h.boundAp = null; }
+                });
         ll.addView(listCard);
 
         UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "wifi_overview", ll);
@@ -355,6 +396,7 @@ public class WifiPageController {
         order.register("trend", "信号趋势", chartCard);
         order.register("spec", "信道", specCard);
         order.register("list", "AP 列表", listCard);
+        order.setOnOrderChanged(() -> { if (apVirtualList != null) apVirtualList.syncViewport(); });
         order.applySavedOrder();
 
         return ll;
@@ -645,11 +687,13 @@ public class WifiPageController {
     public void renderCurrentSubTab() {
         switch (activeSubTab) {
             case 0:
+                updateScanIntervalButton();
                 renderConnectionInfo();
                 spectrumView.setAps(latestAps);
                 renderChannelRatingSummary();
                 if (showFullChannelRating) renderChannelRating();
                 renderApList();
+                if (apVirtualList != null) apVirtualList.syncViewportAsync();
                 break;
             case 1:
                 updateHeatmapStatus();
@@ -658,6 +702,46 @@ public class WifiPageController {
                 renderRoamLog();
                 break;
         }
+    }
+
+    private void updateScanIntervalButton() {
+        if (scanIntervalBtn == null) return;
+        int sec = ApLiveStore.getScanIntervalSec(ctx);
+        scanIntervalBtn.setText("间隔 " + ApLiveStore.formatScanIntervalShort(sec));
+    }
+
+    private void showScanIntervalDialog() {
+        final int[] opts = ApLiveStore.SCAN_INTERVAL_OPTIONS;
+        String[] labels = new String[opts.length];
+        int cur = ApLiveStore.getScanIntervalSec(ctx);
+        int checked = 3;
+        for (int i = 0; i < opts.length; i++) {
+            labels[i] = opts[i] == ApLiveStore.DEFAULT_SCAN_INTERVAL_SEC
+                    ? (ApLiveStore.formatScanIntervalLabel(opts[i]) + "（默认）")
+                    : ApLiveStore.formatScanIntervalLabel(opts[i]);
+            if (opts[i] == cur) checked = i;
+        }
+        new AlertDialog.Builder(ctx)
+                .setTitle("Wi-Fi 自动扫描间隔")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    int sec = opts[which];
+                    ApLiveStore.setScanIntervalSec(ctx, sec);
+                    updateScanIntervalButton();
+                    d.dismiss();
+                    if (sec > 0 && sec < 30) {
+                        Toast.makeText(ctx, "已设为 " + sec + "秒（高频扫描需在开发者选项关闭 WLAN 扫描限制）",
+                                Toast.LENGTH_LONG).show();
+                    } else if (sec == 30) {
+                        Toast.makeText(ctx, "已设为 30秒", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(ctx, "已设为仅手动扫描", Toast.LENGTH_SHORT).show();
+                    }
+                    if (sec > 0 && !ApLiveStore.isPaused() && host != null) {
+                        host.onTriggerWifiScan();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void renderConnectionInfo() {
@@ -751,12 +835,10 @@ public class WifiPageController {
         if (latestAps.isEmpty()) {
             apSummaryTv.setText("0");
             apEmptyTv.setVisibility(View.VISIBLE);
-            for (int i = 0; i < apRowPool.size(); i++) {
-                apRowPool.get(i).wrapper.setVisibility(View.GONE);
-            }
+            currentOrderedAps = Collections.emptyList();
+            if (apVirtualList != null) apVirtualList.setItems(currentOrderedAps);
             return;
         }
-        apEmptyTv.setVisibility(View.GONE);
 
         int c24 = 0, c5 = 0, c6 = 0;
         List<Models.WifiApInfo> filtered = new ArrayList<>();
@@ -772,52 +854,11 @@ public class WifiPageController {
         }
         apSummaryTv.setText(String.format(Locale.US, "%d (2.4:%d 5/6:%d)", filtered.size(), c24, c5 + c6));
 
-        List<Models.WifiApInfo> ordered;
-        if (apSortMode == 0) {
-            ordered = new ArrayList<>(filtered);
-            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
-        } else if (apSortMode == 1) {
-            Map<String, List<Models.WifiApInfo>> groups = new LinkedHashMap<>();
-            for (Models.WifiApInfo ap : filtered) {
-                List<Models.WifiApInfo> g = groups.get(ap.ssid);
-                if (g == null) { g = new ArrayList<>(); groups.put(ap.ssid, g); }
-                g.add(ap);
-            }
-            List<List<Models.WifiApInfo>> groupList = new ArrayList<>(groups.values());
-            for (List<Models.WifiApInfo> g : groupList) Collections.sort(g, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
-            Collections.sort(groupList, (g1, g2) -> Integer.compare(g2.get(0).rssiDbm, g1.get(0).rssiDbm));
-            ordered = new ArrayList<>(filtered.size());
-            for (List<Models.WifiApInfo> g : groupList) ordered.addAll(g);
-        } else {
-            Map<String, Models.WifiApInfo> bestBySsid = new LinkedHashMap<>();
-            for (Models.WifiApInfo ap : filtered) {
-                Models.WifiApInfo cur = bestBySsid.get(ap.ssid);
-                if (cur == null || ap.rssiDbm > cur.rssiDbm) bestBySsid.put(ap.ssid, ap);
-            }
-            ordered = new ArrayList<>(bestBySsid.values());
-            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
-        }
-
-        int limit = Math.min(60, ordered.size());
-        String prevSsid = null;
-        for (int i = 0; i < limit; i++) {
-            Models.WifiApInfo ap = ordered.get(i);
-            boolean showSep = (apSortMode == 1 && prevSsid != null && !prevSsid.equals(ap.ssid));
-            prevSsid = ap.ssid;
-            ApRowHolder h;
-            if (i < apRowPool.size()) {
-                h = apRowPool.get(i);
-            } else {
-                h = createApRowHolder();
-                apRowPool.add(h);
-                apListContainer.addView(h.wrapper);
-            }
-            bindApRow(h, ap, i, showSep);
-        }
-        for (int i = limit; i < apRowPool.size(); i++) {
-            ApRowHolder h = apRowPool.get(i);
-            h.boundAp = null;
-            h.wrapper.setVisibility(View.GONE);
+        List<Models.WifiApInfo> ordered = sortAps(filtered, apSortMode);
+        currentOrderedAps = ordered;
+        apEmptyTv.setVisibility(ordered.isEmpty() ? View.VISIBLE : View.GONE);
+        if (apVirtualList != null) {
+            apVirtualList.setItems(ordered);
         }
     }
 
@@ -828,12 +869,13 @@ public class WifiPageController {
         View sep = new View(ctx);
         sep.setBackgroundColor(UiKit.BORDER_COLOR);
         sep.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 1)));
-        sep.setVisibility(View.GONE);
+        sep.setVisibility(View.INVISIBLE);
         wrapper.addView(sep);
 
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         int ph = UiKit.dp(ctx, 5);
         int pv = UiKit.dp(ctx, 4);
         row.setPadding(ph, pv, ph, pv);
@@ -943,7 +985,7 @@ public class WifiPageController {
     private void bindApRow(ApRowHolder h, Models.WifiApInfo ap, int idx, boolean showSep) {
         h.boundAp = ap;
         h.wrapper.setVisibility(View.VISIBLE);
-        h.sep.setVisibility(showSep ? View.VISIBLE : View.GONE);
+        h.sep.setVisibility(showSep ? View.VISIBLE : View.INVISIBLE);
         int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
         h.row.setBackgroundColor(bg);
 
@@ -1103,7 +1145,63 @@ public class WifiPageController {
                 .show();
     }
 
-    private void addDetailSectionTitle(LinearLayout parent, String text) {
+    public static List<Models.WifiApInfo> filterAndSortAps(
+            List<Models.WifiApInfo> src, int sortMode, boolean show24, boolean show56) {
+        List<Models.WifiApInfo> filtered = new ArrayList<>();
+        if (src != null) {
+            for (Models.WifiApInfo ap : src) {
+                boolean is24 = "2.4G".equals(ap.band);
+                boolean is56 = "5G".equals(ap.band) || "6G".equals(ap.band);
+                if ((is24 && show24) || (is56 && show56)) {
+                    filtered.add(ap);
+                }
+            }
+        }
+        return sortAps(filtered, sortMode);
+    }
+
+    private static List<Models.WifiApInfo> sortAps(List<Models.WifiApInfo> filtered, int sortMode) {
+        if (sortMode == 0) {
+            List<Models.WifiApInfo> ordered = new ArrayList<>(filtered);
+            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+            return ordered;
+        } else if (sortMode == 1) {
+            Map<String, List<Models.WifiApInfo>> groups = new LinkedHashMap<>();
+            for (Models.WifiApInfo ap : filtered) {
+                List<Models.WifiApInfo> g = groups.get(ap.ssid);
+                if (g == null) { g = new ArrayList<>(); groups.put(ap.ssid, g); }
+                g.add(ap);
+            }
+            List<List<Models.WifiApInfo>> groupList = new ArrayList<>(groups.values());
+            for (List<Models.WifiApInfo> g : groupList) {
+                Collections.sort(g, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+            }
+            Collections.sort(groupList, (g1, g2) -> Integer.compare(g2.get(0).rssiDbm, g1.get(0).rssiDbm));
+            List<Models.WifiApInfo> ordered = new ArrayList<>(filtered.size());
+            for (List<Models.WifiApInfo> g : groupList) ordered.addAll(g);
+            return ordered;
+        } else {
+            Map<String, Models.WifiApInfo> bestBySsid = new LinkedHashMap<>();
+            for (Models.WifiApInfo ap : filtered) {
+                Models.WifiApInfo cur = bestBySsid.get(ap.ssid);
+                if (cur == null || ap.rssiDbm > cur.rssiDbm) bestBySsid.put(ap.ssid, ap);
+            }
+            List<Models.WifiApInfo> ordered = new ArrayList<>(bestBySsid.values());
+            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+            return ordered;
+        }
+    }
+
+    private void openDetailedApPage() {
+        ApLiveStore.update(latestAps);
+        Intent intent = new Intent(ctx, ApDetailTableActivity.class);
+        intent.putExtra(ApDetailTableActivity.EXTRA_SORT_MODE, apSortMode);
+        intent.putExtra(ApDetailTableActivity.EXTRA_SHOW_24, listShow24);
+        intent.putExtra(ApDetailTableActivity.EXTRA_SHOW_56, listShow56);
+        ctx.startActivity(intent);
+    }
+
+    private static void addDetailSectionTitleStatic(Context ctx, LinearLayout parent, String text) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextColor(UiKit.ACCENT_CYAN);
@@ -1113,10 +1211,25 @@ public class WifiPageController {
         parent.addView(tv);
     }
 
-    private void showApDetailDialog(final Models.WifiApInfo ap) {
-        int co = countCoChannelAps(ap.channel, ap.band, ap.bssid);
+    private static String valOrDash(String s) {
+        return (s != null && !s.isEmpty()) ? s : "--";
+    }
+
+    private static int countCoChannelInList(List<Models.WifiApInfo> aps, int channel, String band, String selfBssid) {
+        if (aps == null) return 0;
+        int n = 0;
+        for (Models.WifiApInfo a : aps) {
+            if (a.channel == channel && a.band.equals(band) && !a.bssid.equalsIgnoreCase(selfBssid)) n++;
+        }
+        return n;
+    }
+
+    private static ScrollView buildApDetailView(
+            final Context ctx, final Models.WifiApInfo ap, List<Models.WifiApInfo> allAps,
+            final Runnable onNoteChanged) {
+        int co = countCoChannelInList(allAps, ap.channel, ap.band, ap.bssid);
         double estDist = RFMath.estimateDistanceMeters(ap.rssiDbm, ap.frequencyMHz);
-        String vendorText = (ap.vendor != null && !ap.vendor.isEmpty()) ? ap.vendor : "--";
+        ap.annotation = ApAnnotationStore.get(ctx, ap.bssid);
 
         ScrollView sv = new ScrollView(ctx);
         sv.setBackgroundColor(UiKit.BG_DARK);
@@ -1125,32 +1238,84 @@ public class WifiPageController {
         int p = UiKit.dp(ctx, 14);
         box.setPadding(p, UiKit.dp(ctx, 8), p, p);
 
-        addDetailSectionTitle(box, "基本信息");
+        addDetailSectionTitleStatic(ctx, box, "基本信息");
         box.addView(UiKit.kvRow(ctx, "SSID", ap.ssid, ap.isConnected ? UiKit.ACCENT_GREEN : UiKit.TEXT_PRIMARY));
-        box.addView(UiKit.kvRow(ctx, "BSSID", ap.bssid, 0));
-        box.addView(UiKit.kvRow(ctx, "厂商", vendorText, 0));
+        box.addView(UiKit.kvRow(ctx, "BSSID", valOrDash(ap.bssid), 0));
+        box.addView(UiKit.kvRow(ctx, "厂商", valOrDash(ap.vendor), 0));
+        box.addView(UiKit.kvRow(ctx, "AP 名称", valOrDash(ap.apName), 0));
+        box.addView(UiKit.kvRow(ctx, "AP 型号", valOrDash(ap.apModel), 0));
+        final LinearLayout noteRow = UiKit.kvRow(ctx, "备注",
+                ap.annotation.isEmpty() ? "添加备注" : ap.annotation,
+                ap.annotation.isEmpty() ? UiKit.TEXT_SUB : UiKit.ACCENT_CYAN);
+        noteRow.setOnClickListener(v -> {
+            final EditText et = new EditText(ctx);
+            et.setText(ap.annotation);
+            et.setHint("备注");
+            et.setSingleLine(true);
+            int pad = UiKit.dp(ctx, 14);
+            et.setPadding(pad, pad, pad, pad);
+            new AlertDialog.Builder(ctx)
+                    .setTitle("备注")
+                    .setView(et)
+                    .setPositiveButton("保存", (d, w) -> {
+                        String val = et.getText() != null ? et.getText().toString().trim() : "";
+                        ApAnnotationStore.set(ctx, ap.bssid, val);
+                        ap.annotation = val;
+                        if (noteRow.getChildCount() >= 2 && noteRow.getChildAt(1) instanceof TextView) {
+                            TextView tv = (TextView) noteRow.getChildAt(1);
+                            tv.setText(val.isEmpty() ? "添加备注" : val);
+                            tv.setTextColor(val.isEmpty() ? UiKit.TEXT_SUB : UiKit.ACCENT_CYAN);
+                        }
+                        if (onNoteChanged != null) onNoteChanged.run();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
+        box.addView(noteRow);
+        box.addView(UiKit.kvRow(ctx, "国家/地区", valOrDash(ap.countryCode), 0));
+        box.addView(UiKit.kvRow(ctx, "BSS 类型", valOrDash(ap.bssType), 0));
 
-        addDetailSectionTitle(box, "射频参数");
-        box.addView(UiKit.kvRow(ctx, "信号强度",
+        addDetailSectionTitleStatic(ctx, box, "信号");
+        box.addView(UiKit.kvRow(ctx, "RSSI",
                 String.format(Locale.US, "%ddBm · 约%.1fm", ap.rssiDbm, estDist),
                 RFMath.wifiRssiColor(ap.rssiDbm)));
-        box.addView(UiKit.kvRow(ctx, "频段", ap.band, 0));
-        box.addView(UiKit.kvRow(ctx, "信道", String.valueOf(ap.channel), 0));
-        int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
-        box.addView(UiKit.kvRow(ctx, "频率", cf + "MHz", 0));
-        box.addView(UiKit.kvRow(ctx, "频宽", ap.channelWidthMHz + "MHz", 0));
+        box.addView(UiKit.kvRow(ctx, "信号质量", ap.signalPct + "%", RFMath.wifiRssiColor(ap.rssiDbm)));
         box.addView(UiKit.kvRow(ctx, "同频干扰", co + " 个同频 AP", co <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR));
 
-        addDetailSectionTitle(box, "协议与负载");
-        box.addView(UiKit.kvRow(ctx, "Wi-Fi 协议", ap.standard, 0));
-        box.addView(UiKit.kvRow(ctx, "加密方式", ap.security, 0));
-        box.addView(UiKit.kvRow(ctx, "漫游支持", ap.extraFlags.isEmpty() ? "--" : ap.extraFlags, 0));
-        box.addView(UiKit.kvRow(ctx, "信道利用率", ap.channelUtilPct >= 0 ? ap.channelUtilPct + "%" : "未广播",
+        addDetailSectionTitleStatic(ctx, box, "射频参数");
+        box.addView(UiKit.kvRow(ctx, "频段", valOrDash(ap.band), 0));
+        box.addView(UiKit.kvRow(ctx, "主信道", String.valueOf(ap.channel), 0));
+        box.addView(UiKit.kvRow(ctx, "中心信道", ap.centerChannel > 0 ? String.valueOf(ap.centerChannel) : "--", 0));
+        box.addView(UiKit.kvRow(ctx, "辅助信道", valOrDash(ap.secondaryChannel), 0));
+        int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
+        box.addView(UiKit.kvRow(ctx, "中心频率", cf + "MHz", 0));
+        box.addView(UiKit.kvRow(ctx, "频宽", ap.channelWidthMHz + "MHz", 0));
+        box.addView(UiKit.kvRow(ctx, "Guard Interval", valOrDash(ap.guardInterval), 0));
+        box.addView(UiKit.kvRow(ctx, "空间流", ap.spatialStreams > 0 ? (ap.spatialStreams + "SS") : "--", 0));
+        box.addView(UiKit.kvRow(ctx, "最大发射功率", ap.maxPowerDbm != Integer.MIN_VALUE ? (ap.maxPowerDbm + "dBm") : "--", 0));
+
+        addDetailSectionTitleStatic(ctx, box, "速率与协议");
+        box.addView(UiKit.kvRow(ctx, "Wi-Fi 世代", valOrDash(ap.wifiGeneration), 0));
+        box.addView(UiKit.kvRow(ctx, "802.11 协议", valOrDash(ap.type80211), 0));
+        box.addView(UiKit.kvRow(ctx, "802.11 修订", valOrDash(ap.amendments), 0));
+        box.addView(UiKit.kvRow(ctx, "最低 MCS 速率", WifiIeParser.formatRateMbps(ap.minMcsRateMbps), 0));
+        box.addView(UiKit.kvRow(ctx, "最高 MCS 速率", WifiIeParser.formatRateMbps(ap.maxMcsRateMbps), 0));
+        box.addView(UiKit.kvRow(ctx, "支持速率", ap.supportedRates.isEmpty() ? "--" : (ap.supportedRates + "Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "扩展支持速率", ap.extSupportedRates.isEmpty() ? "--" : (ap.extSupportedRates + "Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "基本速率集", ap.basicRateSet.isEmpty() ? "--" : (ap.basicRateSet + "Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "信道利用率", ap.channelUtilPct >= 0 ? ap.channelUtilPct + "%" : "--",
                 ap.channelUtilPct > 75 ? RFMath.COLOR_POOR : (ap.channelUtilPct > 50 ? RFMath.COLOR_FAIR : 0)));
-        box.addView(UiKit.kvRow(ctx, "在线终端数", ap.stationCount >= 0 ? String.valueOf(ap.stationCount) : "未广播", 0));
+        box.addView(UiKit.kvRow(ctx, "在线终端数", ap.stationCount >= 0 ? String.valueOf(ap.stationCount) : "--", 0));
+
+        addDetailSectionTitleStatic(ctx, box, "安全与加密");
+        box.addView(UiKit.kvRow(ctx, "加密方式", valOrDash(ap.security), 0));
+        box.addView(UiKit.kvRow(ctx, "Group Cipher", valOrDash(ap.groupCipher), 0));
+        box.addView(UiKit.kvRow(ctx, "Pairwise Cipher", valOrDash(ap.pairwiseCipher), 0));
+        box.addView(UiKit.kvRow(ctx, "AKM Suite", valOrDash(ap.akmSuite), 0));
+        box.addView(UiKit.kvRow(ctx, "PMF (802.11w)", valOrDash(ap.pmfStatus), 0));
 
         if (ap.capabilities != null && !ap.capabilities.isEmpty()) {
-            addDetailSectionTitle(box, "原始能力集");
+            addDetailSectionTitleStatic(ctx, box, "原始能力集");
             TextView capTv = new TextView(ctx);
             String formattedCaps = ap.capabilities.replace("][", "]\n[");
             capTv.setText(formattedCaps);
@@ -1166,6 +1331,22 @@ public class WifiPageController {
         }
 
         sv.addView(box);
+        return sv;
+    }
+
+    public static void showApDetailDialogStatic(
+            final Context ctx, final Models.WifiApInfo ap, List<Models.WifiApInfo> allAps,
+            final Runnable onNoteChanged) {
+        ScrollView sv = buildApDetailView(ctx, ap, allAps, onNoteChanged);
+        new AlertDialog.Builder(ctx)
+                .setTitle("AP 详情")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .show();
+    }
+
+    private void showApDetailDialog(final Models.WifiApInfo ap) {
+        ScrollView sv = buildApDetailView(ctx, ap, latestAps, () -> renderApList());
         final String bKey = ap.bssid != null ? ap.bssid.toUpperCase(Locale.US) : "";
         final boolean alreadyTracked = !bKey.isEmpty() && trackedBssids.contains(bKey);
         new AlertDialog.Builder(ctx)

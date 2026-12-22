@@ -18,6 +18,7 @@ import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.SystemClock;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -25,8 +26,13 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 /**
@@ -46,6 +52,16 @@ public class WifiCollector {
     private BroadcastReceiver scanReceiver;
     private ConnectivityManager.NetworkCallback wifiNetCallback;
     private boolean registered = false;
+
+    private static final class CachedAp {
+        long timestampUs;
+        Models.WifiApInfo ap;
+    }
+
+    private final Map<String, CachedAp> apCache = new HashMap<>();
+    private final Set<String> seenBssids = new HashSet<>();
+    private final WifiIeParser.ParseState reusableIeState = new WifiIeParser.ParseState();
+    private byte[] ieScratchBuf = new byte[256];
 
     public WifiCollector(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -131,11 +147,21 @@ public class WifiCollector {
     @SuppressWarnings("deprecation")
     public boolean triggerScan() {
         if (wm == null) return false;
+        ApLiveStore.markAutoScanTriggered(SystemClock.elapsedRealtime());
         try {
             return wm.startScan();
         } catch (Throwable t) {
             DiagLog.warn("WiFi", "触发扫描受限(系统节流)", t);
             return false;
+        }
+    }
+
+    public void maybeAutoTriggerScan() {
+        int sec = ApLiveStore.getScanIntervalSec(this.ctx);
+        if (sec <= 0 || ApLiveStore.isPaused()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (ApLiveStore.tryAcquireAutoScanSlot(now, sec * 1000L)) {
+            triggerScan();
         }
     }
 
@@ -163,33 +189,86 @@ public class WifiCollector {
         try {
             List<ScanResult> raw = wm.getScanResults();
             if (raw == null) return list;
-            for (ScanResult sr : raw) {
-                if (sr == null) continue;
-                Models.WifiApInfo ap = new Models.WifiApInfo();
-                String s = extractSsid(sr);
-                ap.ssid = (s == null || s.isEmpty()) ? "<隐藏网络>" : s;
-                ap.bssid = sr.BSSID != null ? sr.BSSID.toUpperCase(Locale.US) : "";
-                ap.vendor = RFMath.lookupOuiVendor(ap.bssid);
-                ap.rssiDbm = sr.level;
-                ap.frequencyMHz = sr.frequency;
-                ap.channel = RFMath.wifiFreqToChannel(sr.frequency);
-                ap.band = RFMath.wifiBandLabel(sr.frequency);
-                ap.channelWidthMHz = mapChannelWidth(sr.channelWidth);
-                ap.centerFreqMHz = sr.centerFreq0 > 0 ? sr.centerFreq0 : sr.frequency;
-                ap.capabilities = sr.capabilities != null ? sr.capabilities : "";
-                ap.security = parseSecurity(ap.capabilities);
-                ap.standard = parseStandard(sr);
+            long maxScanTsUs = 0L;
+            synchronized (apCache) {
+                seenBssids.clear();
+                for (ScanResult sr : raw) {
+                    if (sr == null) continue;
+                    long srTsUs = sr.timestamp;
+                    if (srTsUs > maxScanTsUs) {
+                        maxScanTsUs = srTsUs;
+                    }
+                    String bssid = sr.BSSID != null ? sr.BSSID.toUpperCase(Locale.US) : "";
+                    if (!bssid.isEmpty()) {
+                        seenBssids.add(bssid);
+                        CachedAp cached = apCache.get(bssid);
+                        if (cached != null && srTsUs > 0L && cached.timestampUs == srTsUs) {
+                            Models.WifiApInfo ap = cached.ap;
+                            ap.annotation = ApAnnotationStore.get(this.ctx, ap.bssid);
+                            ap.isConnected = connectedBssid != null && !connectedBssid.isEmpty()
+                                    && connectedBssid.equalsIgnoreCase(ap.bssid);
+                            list.add(ap);
+                            continue;
+                        }
+                    }
 
-                if (Build.VERSION.SDK_INT >= 30) {
-                    Api30WifiHelper.parseInformationElements(sr, ap);
+                    Models.WifiApInfo ap = new Models.WifiApInfo();
+                    String s = extractSsid(sr);
+                    ap.ssid = (s == null || s.isEmpty()) ? "<隐藏网络>" : s;
+                    ap.bssid = bssid;
+                    ap.vendor = RFMath.lookupOuiVendor(ap.bssid);
+                    ap.rssiDbm = sr.level;
+                    ap.frequencyMHz = sr.frequency;
+                    ap.channel = RFMath.wifiFreqToChannel(sr.frequency);
+                    ap.band = RFMath.wifiBandLabel(sr.frequency);
+                    ap.channelWidthMHz = mapChannelWidth(sr.channelWidth);
+                    ap.centerFreqMHz = sr.centerFreq0 > 0 ? sr.centerFreq0 : sr.frequency;
+                    ap.capabilities = sr.capabilities != null ? sr.capabilities : "";
+                    ap.security = parseSecurity(ap.capabilities);
+                    ap.standard = parseStandard(sr);
+
+                    reusableIeState.reset();
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        ieScratchBuf = Api30WifiHelper.parseInformationElements(
+                                sr, ap, reusableIeState, ieScratchBuf);
+                    }
+                    try {
+                        if (sr.is80211mcResponder()) reusableIeState.hasMc = true;
+                    } catch (Throwable ignored) {}
+                    if (ap.apName.isEmpty()) {
+                        CharSequence vn = sr.venueName;
+                        if (vn != null && vn.length() > 0) {
+                            ap.apName = vn.toString().trim();
+                        } else if (sr.operatorFriendlyName != null && sr.operatorFriendlyName.length() > 0) {
+                            ap.apName = sr.operatorFriendlyName.toString().trim();
+                        }
+                    }
+                    if (ap.capabilities.contains("FT/") || ap.capabilities.contains("FT-")) {
+                        ap.has11r = true;
+                    }
+                    WifiIeParser.finalizeAp(ap, reusableIeState);
+                    ap.annotation = ApAnnotationStore.get(this.ctx, ap.bssid);
+                    ap.extraFlags = buildExtraFlags(ap);
+                    ap.isConnected = connectedBssid != null && !connectedBssid.isEmpty()
+                            && connectedBssid.equalsIgnoreCase(ap.bssid);
+                    list.add(ap);
+
+                    if (!bssid.isEmpty() && srTsUs > 0L) {
+                        CachedAp entry = apCache.get(bssid);
+                        if (entry == null) {
+                            entry = new CachedAp();
+                            apCache.put(bssid, entry);
+                        }
+                        entry.timestampUs = srTsUs;
+                        entry.ap = ap;
+                    }
                 }
-                if (ap.capabilities.contains("FT/") || ap.capabilities.contains("FT-")) {
-                    ap.has11r = true;
+                Iterator<String> it = apCache.keySet().iterator();
+                while (it.hasNext()) {
+                    if (!seenBssids.contains(it.next())) {
+                        it.remove();
+                    }
                 }
-                ap.extraFlags = buildExtraFlags(ap);
-                ap.isConnected = connectedBssid != null && !connectedBssid.isEmpty()
-                        && connectedBssid.equalsIgnoreCase(ap.bssid);
-                list.add(ap);
             }
             Collections.sort(list, new Comparator<Models.WifiApInfo>() {
                 @Override
@@ -198,6 +277,12 @@ public class WifiCollector {
                     return Integer.compare(b.rssiDbm, a.rssiDbm);
                 }
             });
+            long scanWallMs = 0L;
+            if (maxScanTsUs > 0L) {
+                long ageMs = Math.max(0L, SystemClock.elapsedRealtime() - (maxScanTsUs / 1000L));
+                scanWallMs = System.currentTimeMillis() - ageMs;
+            }
+            ApLiveStore.update(list, scanWallMs);
         } catch (SecurityException se) {
             DiagLog.log("WiFi", "读取扫描列表缺少定位权限");
         } catch (Throwable t) {
@@ -438,34 +523,28 @@ public class WifiCollector {
             }
         }
 
-        static void parseInformationElements(ScanResult sr, Models.WifiApInfo ap) {
-            if (Build.VERSION.SDK_INT < 30) return;
+        static byte[] parseInformationElements(
+                ScanResult sr, Models.WifiApInfo ap, WifiIeParser.ParseState st, byte[] scratch) {
+            if (Build.VERSION.SDK_INT < 30) return scratch;
             try {
                 List<ScanResult.InformationElement> ies = sr.getInformationElements();
-                if (ies == null) return;
+                if (ies == null) return scratch;
                 for (ScanResult.InformationElement ie : ies) {
                     int id = ie.getId();
+                    int idExt = ie.getIdExt();
+                    if (!WifiIeParser.isSupportedIe(id, idExt)) continue;
                     ByteBuffer buf = ie.getBytes();
                     if (buf == null) continue;
                     int rem = buf.remaining();
-                    if (id == 11 && rem >= 3) {
-                        int b0 = buf.get() & 0xFF;
-                        int b1 = buf.get() & 0xFF;
-                        int utilRaw = buf.get() & 0xFF;
-                        ap.stationCount = (b1 << 8) | b0;
-                        ap.channelUtilPct = (int) Math.round(utilRaw * 100.0 / 255.0);
-                    } else if (id == 70 && rem >= 1) {
-                        ap.has11k = true;
-                    } else if (id == 54 && rem >= 2) {
-                        ap.has11r = true;
-                    } else if (id == 127 && rem >= 3) {
-                        int byte2 = buf.get(buf.position() + 2) & 0xFF;
-                        if ((byte2 & 0x08) != 0) {
-                            ap.has11v = true;
-                        }
+                    if (rem <= 0) continue;
+                    if (scratch == null || rem > scratch.length) {
+                        scratch = new byte[Math.max(256, rem)];
                     }
+                    buf.get(scratch, 0, rem);
+                    WifiIeParser.parseIe(id, idExt, scratch, rem, ap, st);
                 }
             } catch (Throwable ignored) {}
+            return scratch;
         }
     }
 

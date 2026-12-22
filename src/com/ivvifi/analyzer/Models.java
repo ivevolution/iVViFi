@@ -34,6 +34,31 @@ public final class Models {
         public boolean has11k = false;
         public boolean has11v = false;
         public boolean has11r = false;
+
+        // Extended 802.11 IE & diagnostic metadata
+        public String apName = "";
+        public String apModel = "";
+        public String annotation = "";
+        public int signalPct = 0;
+        public int centerChannel = 0;
+        public String secondaryChannel = "--";
+        public String guardInterval = "--";
+        public int spatialStreams = 0;
+        public double minMcsRateMbps = 0;
+        public double maxMcsRateMbps = 0;
+        public String supportedRates = "";
+        public String extSupportedRates = "";
+        public String basicRateSet = "";
+        public String type80211 = "";
+        public String amendments = "";
+        public String wifiGeneration = "";
+        public String countryCode = "";
+        public String bssType = "";
+        public String groupCipher = "";
+        public String pairwiseCipher = "";
+        public String akmSuite = "";
+        public String pmfStatus = "";
+        public int maxPowerDbm = Integer.MIN_VALUE;
     }
 
     public static class WifiConnectionInfo {
@@ -135,6 +160,7 @@ public final class Models {
         public CellData nrScgCell = null; // 5G NSA EN-DC SCG secondary serving cell
         public List<CellData> neighborCells = new ArrayList<>();
         public String statusNote = "";
+        public long dataTimestampMs = 0L;
     }
 
     public static class GnssSatInfo {

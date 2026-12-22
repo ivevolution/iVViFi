@@ -46,7 +46,7 @@ public class MainActivity extends Activity {
     private final Runnable pollTask = new Runnable() {
         @Override public void run() {
             if (initialized && !paused && !pollBusy) triggerBackgroundPoll(false);
-            mainHandler.postDelayed(this, POLL_INTERVAL_MS);
+            mainHandler.postDelayed(this, activeTab == 0 ? ApLiveStore.getPollDelayMs(MainActivity.this) : POLL_INTERVAL_MS);
         }
     };
     private final Runnable clockTask = new Runnable() {
@@ -89,14 +89,15 @@ public class MainActivity extends Activity {
         try {
             if (hasLocationPerm() && gnssPage != null) gnssPage.startGnssUpdates();
             if (devicePage != null) devicePage.setSensorsActive(activeTab == 3); if (gnssPage != null) gnssPage.setCompassActive(activeTab == 2);
-            mainHandler.removeCallbacks(clockTask); mainHandler.post(clockTask);
+            paused = ApLiveStore.isPaused(); if (pauseBtn != null) { pauseBtn.setText(paused ? "继续" : "暂停"); pauseBtn.setBackground(UiKit.roundedBg(this, paused ? RFMath.COLOR_FAIR : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6)); pauseBtn.setTextColor(paused ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY); }
+            mainHandler.removeCallbacks(clockTask); mainHandler.post(clockTask); mainHandler.removeCallbacks(pollTask); mainHandler.post(pollTask);
         } catch (Throwable t) { DiagLog.warn("Lifecycle", "onResume 异常", t); }
     }
     @Override
     protected void onPause() {
         super.onPause();
         if (!initialized) return;
-        mainHandler.removeCallbacks(clockTask);
+        mainHandler.removeCallbacks(clockTask); if (!isBackgroundActive()) mainHandler.removeCallbacks(pollTask);
         try {
             if (devicePage != null) devicePage.setSensorsActive(false); if (gnssPage != null) gnssPage.setCompassActive(false);
             if (!isBackgroundActive() && gnssPage != null) gnssPage.stopGnssUpdates();
@@ -136,7 +137,7 @@ public class MainActivity extends Activity {
         timeStatusTv.setLayoutParams(tlp);
         pauseBtn = UiKit.chipButton(this, "暂停", false);
         pauseBtn.setOnClickListener(v -> {
-            paused = !paused;
+            paused = !paused; ApLiveStore.setPaused(paused);
             pauseBtn.setText(paused ? "继续" : "暂停");
             pauseBtn.setBackground(UiKit.roundedBg(this, paused ? RFMath.COLOR_FAIR : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
             pauseBtn.setTextColor(paused ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
@@ -154,6 +155,7 @@ public class MainActivity extends Activity {
             ScrollView sv = new ScrollView(this);
             sv.setFillViewport(true); sv.setPadding(pad, pad, pad, pad); sv.addView(pages[i]);
             sv.setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            if (i == 0) wifiPage.attachScrollView(sv); else if (i == 1) cellPage.attachScrollView(sv); else if (i == 2) gnssPage.attachScrollView(sv);
             pageViews.add(sv); contentHost.addView(sv);
         }
         root.addView(contentHost);
@@ -230,7 +232,7 @@ public class MainActivity extends Activity {
             @Override public List<Models.TrackPoint> getTrackPoints() { return snapshotManager.getTrackPoints(); }
             @Override public boolean isGnssTabVisible() { return activeTab == 2; }
             @Override public void onNewLocationFix(Models.GnssFixInfo fix) { recordTrackPointIfActive(fix); }
-            @Override public void onGnssDataRefreshed() { tabRefreshMs[2] = System.currentTimeMillis(); updateTopTimeText(); }
+            @Override public void onGnssDataRefreshed(long t) { if (t > 0L) { tabRefreshMs[2] = t; updateTopTimeText(); } }
         });
         devicePage = new DevicePageController(this);
         toolsPage = new ToolsPageController(this, new ToolsPageController.Host() {
@@ -295,6 +297,7 @@ public class MainActivity extends Activity {
                 final boolean doWifi = wifiScanOnly || tab == 0 || needBg;
                 final boolean doCell = !wifiScanOnly && (tab == 1 || needBg);
                 final boolean doDev = !wifiScanOnly && tab == 3;
+                if (!wifiScanOnly && doWifi) wifiCollector.maybeAutoTriggerScan();
                 final List<Models.WifiApInfo> wAps = doWifi ? wifiCollector.collectScanResults(wifiCollector.getConnectedBssid()) : null;
                 final Models.WifiConnectionInfo wConn = doWifi ? wifiCollector.collectConnection(wAps) : null;
                 if (wConn != null) latestWifiConn = wConn;
@@ -304,10 +307,9 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     try {
                         if (!isFinishing() && !isDestroyed()) {
-                            long now = System.currentTimeMillis();
-                            if (doWifi) { wifiPage.onDataUpdated(wConn, wAps, activeTab == 0); tabRefreshMs[0] = now; }
-                            if (doCell) { cellPage.onDataUpdated(cSum, activeTab == 1); tabRefreshMs[1] = now; }
-                            if (doDev) { devicePage.onDataUpdated(dSnap, activeTab == 3); tabRefreshMs[3] = now; }
+                            if (doWifi) { wifiPage.onDataUpdated(wConn, wAps, activeTab == 0); long ts = ApLiveStore.getLastScanWallMs(); if (ts > 0L) tabRefreshMs[0] = ts; }
+                            if (doCell) { cellPage.onDataUpdated(cSum, activeTab == 1); if (cSum != null && cSum.dataTimestampMs > 0L) tabRefreshMs[1] = cSum.dataTimestampMs; }
+                            if (doDev) { devicePage.onDataUpdated(dSnap, activeTab == 3); tabRefreshMs[3] = System.currentTimeMillis(); }
                             updateTopTimeText();
                             if (needBg) syncForegroundService();
                         }

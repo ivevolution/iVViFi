@@ -491,6 +491,7 @@ public final class UiKit {
         private final java.util.List<String> currentIds = new java.util.ArrayList<>();
         private final java.util.Map<String, View> viewMap = new java.util.LinkedHashMap<>();
         private final java.util.Map<String, String> titleMap = new java.util.LinkedHashMap<>();
+        private Runnable onOrderChanged;
 
         public CardOrderHelper(Context ctx, String pageKey, LinearLayout container) {
             this.ctx = ctx;
@@ -509,6 +510,10 @@ public final class UiKit {
                 showMoveDialog(id, title);
                 return true;
             });
+        }
+
+        public void setOnOrderChanged(Runnable onOrderChanged) {
+            this.onOrderChanged = onOrderChanged;
         }
 
         public void applySavedOrder() {
@@ -577,9 +582,189 @@ public final class UiKit {
                         }
                         applyLayout();
                         saveOrder();
+                        if (onOrderChanged != null) {
+                            container.post(onOrderChanged);
+                        }
                     })
                     .setNegativeButton("取消", null)
                     .show();
+        }
+    }
+
+    /**
+     * Viewport-windowed virtual list helper for fixed-height lists nested inside a ScrollView.
+     */
+    public static final class VirtualListHelper<T, H> {
+        public static final int DEFAULT_OVERSCAN = 4;
+
+        public interface Adapter<T, H> {
+            H createHolder(ViewGroup parent);
+            View getRootView(H holder);
+            void bindHolder(H holder, T item, int position);
+            void unbindHolder(H holder);
+        }
+
+        private final Context ctx;
+        private final LinearLayout container;
+        private final int rowHeightPx;
+        private final int overscan;
+        private final Adapter<T, H> adapter;
+        private final View topSpacer;
+        private final View bottomSpacer;
+        private final java.util.List<H> pool = new java.util.ArrayList<>();
+
+        private ScrollView scrollView;
+        private java.util.List<T> items = java.util.Collections.emptyList();
+        private int lastStart = -1;
+        private int lastEnd = -1;
+        private int lastCount = -1;
+        private int topSpacerH = -1;
+        private int bottomSpacerH = -1;
+
+        public VirtualListHelper(Context ctx, LinearLayout container, int rowHeightPx, Adapter<T, H> adapter) {
+            this(ctx, container, rowHeightPx, DEFAULT_OVERSCAN, adapter);
+        }
+
+        public VirtualListHelper(Context ctx, LinearLayout container, int rowHeightPx, int overscan, Adapter<T, H> adapter) {
+            this.ctx = ctx;
+            this.container = container;
+            this.rowHeightPx = Math.max(1, rowHeightPx);
+            this.overscan = Math.max(0, overscan);
+            this.adapter = adapter;
+
+            this.topSpacer = new View(ctx);
+            this.topSpacer.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+            this.bottomSpacer = new View(ctx);
+            this.bottomSpacer.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+            this.container.addView(this.topSpacer);
+            this.container.addView(this.bottomSpacer);
+        }
+
+        public void attachScrollView(ScrollView sv) {
+            this.scrollView = sv;
+            if (sv != null) {
+                sv.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> updateWindow(false));
+                syncViewportAsync();
+            }
+        }
+
+        public void setItems(java.util.List<T> next) {
+            this.items = (next != null) ? next : java.util.Collections.emptyList();
+            updateWindow(true);
+        }
+
+        public void syncViewport() {
+            updateWindow(false);
+        }
+
+        public void syncViewportAsync() {
+            container.post(() -> updateWindow(false));
+        }
+
+        public static int[] computeWindow(
+                int itemCount, int rowHeightPx, int scrollY, int viewportH, int containerTop, int overscan) {
+            if (itemCount <= 0 || rowHeightPx <= 0) {
+                return new int[]{0, 0};
+            }
+            int effViewport = Math.max(rowHeightPx, viewportH);
+            int visTop = scrollY - containerTop;
+            int visBottom = visTop + effViewport;
+            int firstVisible = (int) Math.floor((double) visTop / rowHeightPx);
+            int lastVisible = (int) Math.ceil((double) visBottom / rowHeightPx);
+            if (firstVisible < 0) firstVisible = 0;
+            else if (firstVisible > itemCount) firstVisible = itemCount;
+            if (lastVisible < 0) lastVisible = 0;
+            else if (lastVisible > itemCount) lastVisible = itemCount;
+            int start = Math.max(0, firstVisible - overscan);
+            int end = Math.min(itemCount, Math.max(start, lastVisible + overscan));
+            return new int[]{start, end};
+        }
+
+        private int computeContainerTopInScroll() {
+            if (scrollView == null) return 0;
+            int top = 0;
+            View v = container;
+            while (v != null && v != scrollView) {
+                top += v.getTop();
+                android.view.ViewParent parent = v.getParent();
+                v = (parent instanceof View) ? (View) parent : null;
+            }
+            return (v == scrollView) ? top : 0;
+        }
+
+        private void setSpacerHeight(View spacer, boolean isTop, int h) {
+            int cur = isTop ? topSpacerH : bottomSpacerH;
+            if (cur == h) return;
+            if (isTop) topSpacerH = h;
+            else bottomSpacerH = h;
+            ViewGroup.LayoutParams lp = spacer.getLayoutParams();
+            if (lp == null) {
+                lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h);
+            } else {
+                lp.height = h;
+            }
+            spacer.setLayoutParams(lp);
+        }
+
+        private void updateWindow(boolean forceRebind) {
+            int n = items.size();
+            if (n == 0) {
+                if (!forceRebind && lastCount == 0 && lastStart == 0 && lastEnd == 0) return;
+                setSpacerHeight(topSpacer, true, 0);
+                setSpacerHeight(bottomSpacer, false, 0);
+                for (int i = 0; i < pool.size(); i++) {
+                    H h = pool.get(i);
+                    adapter.unbindHolder(h);
+                    View rv = adapter.getRootView(h);
+                    if (rv.getVisibility() != View.GONE) rv.setVisibility(View.GONE);
+                }
+                lastStart = 0;
+                lastEnd = 0;
+                lastCount = 0;
+                return;
+            }
+
+            int scrollY = scrollView != null ? scrollView.getScrollY() : 0;
+            int viewportH = (scrollView != null && scrollView.getHeight() > 0)
+                    ? scrollView.getHeight()
+                    : ctx.getResources().getDisplayMetrics().heightPixels;
+            int containerTop = computeContainerTopInScroll();
+            int[] win = computeWindow(n, rowHeightPx, scrollY, viewportH, containerTop, overscan);
+            int start = win[0];
+            int end = win[1];
+
+            if (!forceRebind && start == lastStart && end == lastEnd && n == lastCount) {
+                return;
+            }
+
+            setSpacerHeight(topSpacer, true, start * rowHeightPx);
+            setSpacerHeight(bottomSpacer, false, Math.max(0, (n - end) * rowHeightPx));
+
+            int needed = end - start;
+            while (pool.size() < needed) {
+                H h = adapter.createHolder(container);
+                View rv = adapter.getRootView(h);
+                rv.setLayoutParams(new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, rowHeightPx));
+                pool.add(h);
+                container.addView(rv, Math.max(1, container.getChildCount() - 1));
+            }
+            for (int i = 0; i < needed; i++) {
+                H h = pool.get(i);
+                View rv = adapter.getRootView(h);
+                if (rv.getVisibility() != View.VISIBLE) rv.setVisibility(View.VISIBLE);
+                adapter.bindHolder(h, items.get(start + i), start + i);
+            }
+            for (int i = needed; i < pool.size(); i++) {
+                H h = pool.get(i);
+                adapter.unbindHolder(h);
+                View rv = adapter.getRootView(h);
+                if (rv.getVisibility() != View.GONE) rv.setVisibility(View.GONE);
+            }
+
+            lastStart = start;
+            lastEnd = end;
+            lastCount = n;
         }
     }
 }

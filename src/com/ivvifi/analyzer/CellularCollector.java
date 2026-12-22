@@ -3,6 +3,7 @@ package com.ivvifi.analyzer;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.telephony.CellIdentityCdma;
 import android.telephony.CellIdentityGsm;
@@ -240,11 +241,18 @@ public class CellularCollector {
                 return sum;
             }
 
+            long maxCellTsMs = 0L;
             List<Models.CellData> allParsed = new ArrayList<>();
             for (CellInfo ci : cells) {
                 if (ci == null) continue;
+                long tsMs = extractCellTimestampMs(ci);
+                if (tsMs > maxCellTsMs) maxCellTsMs = tsMs;
                 Models.CellData cd = parseCellInfo(ci, sum.operatorName, sum.simPlmn);
                 if (cd != null) allParsed.add(cd);
+            }
+            if (maxCellTsMs > 0L) {
+                long ageMs = Math.max(0L, SystemClock.elapsedRealtime() - maxCellTsMs);
+                sum.dataTimestampMs = System.currentTimeMillis() - ageMs;
             }
 
             String normSimPlmn = normalizePlmn(sum.simPlmn);
@@ -632,6 +640,31 @@ public class CellularCollector {
             d.asu = ss.getAsuLevel();
             d.level = ss.getLevel();
             return d;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static long extractCellTimestampMs(CellInfo ci) {
+        if (ci == null) return 0L;
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return Api30CellTimeHelper.getTimestampMillis(ci);
+            }
+            long ns = ci.getTimeStamp();
+            return ns > 0L ? (ns / 1_000_000L) : 0L;
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    private static final class Api30CellTimeHelper {
+        static long getTimestampMillis(CellInfo ci) {
+            if (Build.VERSION.SDK_INT < 30 || ci == null) return 0L;
+            try {
+                return ci.getTimestampMillis();
+            } catch (Throwable t) {
+                return 0L;
+            }
         }
     }
 

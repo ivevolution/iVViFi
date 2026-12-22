@@ -4,7 +4,6 @@
 
 - 包名：`com.ivvifi.analyzer`
 - 系统要求：Android 8.0 – 15（API 26 – 35）
-- APK 体积：约 390 KB（含 40,464 条离线 OUI 厂商库）
 
 ## 功能
 
@@ -42,6 +41,6 @@ export ANDROID_SDK=/path/to/android-sdk
 python3 tools/compress_oui.py /path/to/wireshark_manuf assets/oui.bin
 ```
 
-[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.2/iVViFi_v0.1.2.apk)
+[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.3/iVViFi_v0.1.3.apk)
 
 **由AI协助完成开发**
