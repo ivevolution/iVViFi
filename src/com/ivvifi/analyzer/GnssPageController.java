@@ -625,12 +625,12 @@ public class GnssPageController implements LocationListener, SensorEventListener
             fixKv.set("度分秒", RFMath.formatDms(g.latitude, true) + "\n" + RFMath.formatDms(g.longitude, false), 0);
             fixKv.set("GCJ-02", String.format(Locale.US, "%.6f\n%.6f", gcj[0], gcj[1]), 0);
             fixKv.set("BD-09", String.format(Locale.US, "%.6f\n%.6f", bd[0], bd[1]), 0);
-            fixKv.set("水平精度", String.format(Locale.US, "±%.1fm", g.accuracyM),
+            fixKv.set("水平精度", String.format(Locale.US, "±%.1f m", g.accuracyM),
                     g.accuracyM <= 10f ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_FAIR);
             fixKv.set("垂直精度", g.verticalAccuracyM > 0f
-                    ? String.format(Locale.US, "±%.1fm", g.verticalAccuracyM) : "--", 0);
-            fixKv.set("海拔", String.format(Locale.US, "%.1fm", g.altitudeM), 0);
-            fixKv.set("速度", String.format(Locale.US, "%.1fkm/h\n%.2fm/s", g.speedMps * 3.6f, g.speedMps), 0);
+                    ? String.format(Locale.US, "±%.1f m", g.verticalAccuracyM) : "--", 0);
+            fixKv.set("海拔", String.format(Locale.US, "%.1f m", g.altitudeM), 0);
+            fixKv.set("速度", String.format(Locale.US, "%.1f km/h\n%.2f m/s", g.speedMps * 3.6f, g.speedMps), 0);
             fixKv.set("航向", g.speedMps > 0.3f
                     ? String.format(Locale.US, "%.1f° (%s)", g.bearingDeg, RFMath.bearingToCardinal(g.bearingDeg)) : "--", 0);
         } else {
@@ -650,8 +650,8 @@ public class GnssPageController implements LocationListener, SensorEventListener
             double brg = RFMath.initialBearingDeg(refLat, refLon, g.latitude, g.longitude);
             int errCol = errM <= Math.max(1.0, g.accuracyM) ? RFMath.COLOR_EXCELLENT
                     : (errM <= Math.max(2.0, g.accuracyM * 2.0) ? RFMath.COLOR_FAIR : RFMath.COLOR_POOR);
-            String errStr = String.format(Locale.US, "%.2fm (%s) · 标称±%.1fm",
-                    errM, RFMath.bearingToCardinal((float) brg), g.accuracyM);
+            String errStr = String.format(Locale.US, "%.2f m (%s)", errM, RFMath.bearingToCardinal((float) brg))
+                    + (g.accuracyM > 0f ? String.format(Locale.US, "\n标称 ±%.1f m", g.accuracyM) : "");
             fixKv.set("实测误差", errStr, errCol);
         }
         if (g.hasFix) {
@@ -760,14 +760,14 @@ public class GnssPageController implements LocationListener, SensorEventListener
         }
         if (l1Cnt == 0 && l5Cnt == 0) return "--";
         String l1Part = l1Cnt > 0
-                ? (l1Cn0N > 0 ? String.format(Locale.US, "L1: %d颗 (%.1f)", l1Cnt, l1Cn0Sum / l1Cn0N)
-                              : String.format(Locale.US, "L1: %d颗", l1Cnt))
-                : "L1: 0颗";
+                ? (l1Cn0N > 0 ? String.format(Locale.US, "L1: %d 颗 (%.1f)", l1Cnt, l1Cn0Sum / l1Cn0N)
+                              : String.format(Locale.US, "L1: %d 颗", l1Cnt))
+                : "L1: 0 颗";
         String l5Part = l5Cnt > 0
-                ? (l5Cn0N > 0 ? String.format(Locale.US, "L5: %d颗 (%.1f)", l5Cnt, l5Cn0Sum / l5Cn0N)
-                              : String.format(Locale.US, "L5: %d颗", l5Cnt))
-                : "L5: 0颗";
-        return l1Part + " / " + l5Part;
+                ? (l5Cn0N > 0 ? String.format(Locale.US, "L5: %d 颗 (%.1f)", l5Cnt, l5Cn0Sum / l5Cn0N)
+                              : String.format(Locale.US, "L5: %d 颗", l5Cnt))
+                : "L5: 0 颗";
+        return l1Part + "\n" + l5Part;
     }
 
     private void loadRefPoint() {

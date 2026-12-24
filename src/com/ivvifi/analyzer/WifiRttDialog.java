@@ -97,7 +97,8 @@ public final class WifiRttDialog {
                             distTv.setText(String.format(Locale.US, "%.2f m  ±%.2f m", distM, stdM));
                             distTv.setTextColor(UiKit.ACCENT_GREEN);
                             StringBuilder sb = new StringBuilder();
-                            sb.append(String.format(Locale.US, "RSSI: %d dBm · 成功率: %d/%d", rssi, succ, att));
+                            sb.append(String.format(Locale.US, "RSSI: %d dBm", rssi));
+                            if (att > 0) sb.append(String.format(Locale.US, " · 成功率: %d/%d", succ, att));
                             if (locStr != null && !locStr.isEmpty()) {
                                 sb.append('\n').append("AP 广播位置: ").append(locStr);
                             }

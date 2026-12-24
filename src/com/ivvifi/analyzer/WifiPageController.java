@@ -64,6 +64,8 @@ public class WifiPageController {
 
     // Sub 0: 概览 (主要参数 -> 信号趋势 -> 信道 -> AP列表)
     private UiKit.KvTableHelper connKv;
+    private Button connDetailBtn;
+    private TextView connDiagTv;
     private Button throttleBadgeBtn;
     private Button scanIntervalBtn;
     private String lastScanIntervalText = "";
@@ -220,6 +222,13 @@ public class WifiPageController {
         hdrRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = UiKit.cardTitle(ctx, "连接信息");
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        connDetailBtn = UiKit.chipButton(ctx, "详情", false);
+        connDetailBtn.setTextColor(UiKit.ACCENT_CYAN);
+        connDetailBtn.setVisibility(View.GONE);
+        connDetailBtn.setOnClickListener(v -> {
+            Models.WifiApInfo cap = findConnectedAp(latestConn, latestAps);
+            if (cap != null) showApDetailDialog(cap);
+        });
         throttleBadgeBtn = UiKit.chipButton(ctx, "节流中", false);
         throttleBadgeBtn.setTextColor(UiKit.BG_DARK);
         throttleBadgeBtn.setBackground(UiKit.roundedBg(ctx, RFMath.COLOR_FAIR, UiKit.BORDER_COLOR, 6));
@@ -232,6 +241,7 @@ public class WifiPageController {
         Button scanBtn = UiKit.chipButton(ctx, "扫描", false);
         scanBtn.setOnClickListener(v -> { if (host != null) host.onTriggerWifiScan(); });
         hdrRow.addView(title);
+        hdrRow.addView(connDetailBtn);
         hdrRow.addView(throttleBadgeBtn);
         hdrRow.addView(scanIntervalBtn);
         hdrRow.addView(scanBtn);
@@ -241,6 +251,20 @@ public class WifiPageController {
         connTable.setOrientation(LinearLayout.VERTICAL);
         connCard.addView(connTable);
         connKv = new UiKit.KvTableHelper(ctx, connTable);
+
+        connDiagTv = new TextView(ctx);
+        connDiagTv.setTextColor(0xFFFDE68A);
+        connDiagTv.setTextSize(11.5f);
+        connDiagTv.setLineSpacing(UiKit.dp(ctx, 2), 1.05f);
+        int dp8 = UiKit.dp(ctx, 8);
+        connDiagTv.setPadding(dp8, UiKit.dp(ctx, 6), dp8, UiKit.dp(ctx, 6));
+        connDiagTv.setBackground(UiKit.roundedBg(ctx, 0xFF2B2111, 0xFF78350F, 6));
+        LinearLayout.LayoutParams connDiagLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        connDiagLp.topMargin = UiKit.dp(ctx, 6);
+        connDiagTv.setLayoutParams(connDiagLp);
+        connDiagTv.setVisibility(View.GONE);
+        connCard.addView(connDiagTv);
         ll.addView(connCard);
 
         // 2. 信号趋势
@@ -993,44 +1017,225 @@ public class WifiPageController {
     private void renderConnectionInfo() {
         Models.WifiConnectionInfo c = latestConn;
         if (!c.connected) {
+            if (connDetailBtn != null) connDetailBtn.setVisibility(View.GONE);
+            if (connDiagTv != null) connDiagTv.setVisibility(View.GONE);
             connKv.set("状态", "未连接", RFMath.COLOR_MUTED);
             connKv.set("周围 AP", String.valueOf(latestAps.size()), UiKit.TEXT_PRIMARY);
             connKv.hideUnused("状态", "周围 AP");
             return;
         }
-        int coCh = countCoChannelAps(c.channel, c.band, c.bssid);
-        String vendorPart = (c.vendor == null || c.vendor.isEmpty()) ? "" : " · " + c.vendor;
-        connKv.set("SSID", c.ssid, UiKit.ACCENT_CYAN);
-        connKv.set("BSSID", c.bssid + vendorPart, 0);
-        connKv.set("信号", c.rssiDbm + "dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
-                RFMath.wifiRssiColor(c.rssiDbm));
-        connKv.set("信道", c.channel + " · " + c.band + " (" + c.frequencyMHz + "MHz)", 0);
-        connKv.set("频宽", c.channelWidthMHz + "MHz", 0);
-        String rateStr = c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + "Mbps";
-        if (c.maxSupportedTxMbps > 0 && c.maxSupportedRxMbps > 0) {
-            rateStr += " (上限 " + c.maxSupportedTxMbps + "/" + c.maxSupportedRxMbps + ")";
+        Models.WifiApInfo cap = findConnectedAp(c, latestAps);
+        if (connDetailBtn != null) {
+            connDetailBtn.setVisibility(cap != null ? View.VISIBLE : View.GONE);
         }
+
+        int coCh = countCoChannelAps(c.channel, c.band, c.bssid);
+        String vendorStr = isDisplayableVendor(c.vendor) ? c.vendor
+                : (cap != null && isDisplayableVendor(cap.vendor) ? cap.vendor : "");
+        boolean hasVendor = !vendorStr.isEmpty();
+        String apNameStr = (cap != null && cap.apName != null) ? cap.apName.trim() : "";
+        String apModelStr = (cap != null && cap.apModel != null) ? cap.apModel.trim() : "";
+        boolean hasFluct = cap != null && cap.detectCount > 0 && cap.minRssiDbm <= cap.maxRssiDbm;
+        boolean hasSs = cap != null && cap.spatialStreams > 0;
+        boolean hasMaxMcs = cap != null && cap.maxMcsRateMbps > 0.0;
+        String pmfStr = (cap != null && cap.pmfStatus != null) ? cap.pmfStatus.trim() : "";
+        boolean hasPmf = !pmfStr.isEmpty() && !"--".equals(pmfStr);
+        String roamProtoStr = formatRoamingProtocols(cap);
+        boolean hasRoamProto = !roamProtoStr.isEmpty();
+
+        String mldMac = (c.mldMac != null && !c.mldMac.isEmpty()) ? c.mldMac
+                : (cap != null && cap.mldMac != null ? cap.mldMac : "");
+        int mloLinkId = c.mloLinkId >= 0 ? c.mloLinkId : (cap != null ? cap.mloLinkId : -1);
+        boolean hasMld = !mldMac.isEmpty();
+        boolean hasPuncture = cap != null && cap.puncturedBitmap != 0;
+        boolean hasBssColor = cap != null && cap.bssColor > 0;
+        boolean hasRtt = cap != null && cap.has80211mc;
+
+        List<String> activeKeys = new ArrayList<>(24);
+
+        connKv.set("SSID", c.ssid, UiKit.ACCENT_CYAN);
+        activeKeys.add("SSID");
+        connKv.set("BSSID", c.bssid, 0);
+        activeKeys.add("BSSID");
+        if (hasVendor) {
+            connKv.set("厂商", vendorStr, 0);
+            activeKeys.add("厂商");
+        }
+        if (!apNameStr.isEmpty()) {
+            connKv.set("AP 名称", apNameStr, 0);
+            activeKeys.add("AP 名称");
+        }
+        if (!apModelStr.isEmpty()) {
+            connKv.set("AP 型号", apModelStr, 0);
+            activeKeys.add("AP 型号");
+        }
+
+        connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
+                RFMath.wifiRssiColor(c.rssiDbm));
+        activeKeys.add("信号");
+        if (hasFluct) {
+            connKv.set("信号波动\n(Min/Avg/Max)",
+                    String.format(Locale.US, "%d / %d / %d dBm", cap.minRssiDbm, cap.avgRssiDbm, cap.maxRssiDbm), 0);
+            activeKeys.add("信号波动\n(Min/Avg/Max)");
+        }
+
+        String chStr = c.channel > 0
+                ? (c.channel + " · " + c.band + (c.frequencyMHz > 0 ? (" (" + c.frequencyMHz + " MHz)") : ""))
+                : (c.frequencyMHz > 0 ? (c.frequencyMHz + " MHz") : "--");
+        connKv.set("信道", chStr, 0);
+        activeKeys.add("信道");
+        connKv.set("频宽", c.channelWidthMHz > 0 ? (c.channelWidthMHz + " MHz") : "--", 0);
+        activeKeys.add("频宽");
+
+        String rateStr = formatConnectionRate(c.txLinkSpeedMbps, c.rxLinkSpeedMbps, c.maxSupportedTxMbps, c.maxSupportedRxMbps);
         connKv.set("速率 (TX/RX)", rateStr, UiKit.ACCENT_GREEN);
+        activeKeys.add("速率 (TX/RX)");
+        if (hasSs) {
+            String ssVal = cap.spatialStreams + " SS"
+                    + (cap.guardInterval != null && !cap.guardInterval.isEmpty() ? (" · GI " + cap.guardInterval) : "");
+            connKv.set("空间流", ssVal, 0);
+            activeKeys.add("空间流");
+        }
+        if (hasMaxMcs) {
+            connKv.set("最高 MCS 速率", WifiIeParser.formatRateMbps(cap.maxMcsRateMbps), 0);
+            activeKeys.add("最高 MCS 速率");
+        }
+
         connKv.set("标准", c.standard, 0);
+        activeKeys.add("标准");
         connKv.set("加密", c.security, 0);
+        activeKeys.add("加密");
+        if (hasPmf) {
+            connKv.set("PMF (802.11w)", pmfStr, 0);
+            activeKeys.add("PMF (802.11w)");
+        }
+        if (hasRoamProto) {
+            connKv.set("漫游协议", roamProtoStr, UiKit.ACCENT_CYAN);
+            activeKeys.add("漫游协议");
+        }
+        if (hasMld) {
+            connKv.set("Wi-Fi 7 MLD", mldMac + (mloLinkId >= 0 ? ("\nLink " + mloLinkId) : ""), UiKit.ACCENT_CYAN);
+            activeKeys.add("Wi-Fi 7 MLD");
+        }
+        if (hasPuncture) {
+            connKv.set("Wi-Fi 7 打孔", WifiIeParser.formatPuncturedBitmap(cap.puncturedBitmap), 0xFFF59E0B);
+            activeKeys.add("Wi-Fi 7 打孔");
+        }
+        if (hasBssColor) {
+            String bcVal = String.valueOf(cap.bssColor)
+                    + (cap.bssColorDisabled ? " (禁用)" : (cap.bssColorConflict ? " (同频冲突)" : ""));
+            connKv.set("BSS 着色", bcVal, cap.bssColorConflict ? 0xFFEF4444 : UiKit.ACCENT_CYAN);
+            activeKeys.add("BSS 着色");
+        }
+        if (hasRtt) {
+            connKv.set("802.11mc RTT", "支持", UiKit.ACCENT_GREEN);
+            activeKeys.add("802.11mc RTT");
+        }
+
         connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
-        String qbssStr = (c.channelUtilPct >= 0 || c.stationCount >= 0)
-                ? String.format(Locale.US, "利用率 %d%% · 终端 %d", Math.max(0, c.channelUtilPct), Math.max(0, c.stationCount))
-                : "未广播";
-        int qbssCol = c.channelUtilPct > 75 ? RFMath.COLOR_POOR
-                : (c.channelUtilPct > 50 ? RFMath.COLOR_FAIR : (c.channelUtilPct >= 0 ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB));
+        activeKeys.add("同频干扰");
+        int utilPct = c.channelUtilPct >= 0 ? c.channelUtilPct : (cap != null ? cap.channelUtilPct : -1);
+        int staCnt = c.stationCount >= 0 ? c.stationCount : (cap != null ? cap.stationCount : -1);
+        String qbssStr = formatQbssLoad(utilPct, staCnt);
+        int qbssCol = utilPct > 75 ? RFMath.COLOR_POOR
+                : (utilPct > 50 ? RFMath.COLOR_FAIR : (utilPct >= 0 ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB));
         connKv.set("QBSS 负载", qbssStr, qbssCol);
+        activeKeys.add("QBSS 负载");
         WifiIeParser.RoamMarginInfo rm = WifiIeParser.computeRoamMargin(c, latestAps);
         connKv.set("漫游余量", rm.summary, rm.stickyWarning ? 0xFFF59E0B : (rm.peerCount > 0 ? UiKit.ACCENT_CYAN : UiKit.TEXT_SUB));
+        activeKeys.add("漫游余量");
+
         connKv.set("IP", c.ipv4, 0);
+        activeKeys.add("IP");
         connKv.set("网关", c.gateway, 0);
-        connKv.set("DNS", c.dns, 0);
-        if (c.mldMac != null && !c.mldMac.isEmpty()) {
-            connKv.set("Wi-Fi 7 MLD", c.mldMac + (c.mloLinkId >= 0 ? (" (Link " + c.mloLinkId + ")") : ""), UiKit.ACCENT_CYAN);
-            connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "Wi-Fi 7 MLD", "同频干扰", "QBSS 负载", "漫游余量", "IP", "网关", "DNS");
-        } else {
-            connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "同频干扰", "QBSS 负载", "漫游余量", "IP", "网关", "DNS");
+        activeKeys.add("网关");
+        String dnsStr = (c.dns != null && c.dns.contains(", ")) ? c.dns.replace(", ", "\n") : c.dns;
+        connKv.set("DNS", dnsStr, 0);
+        activeKeys.add("DNS");
+
+        connKv.hideUnused(activeKeys.toArray(new String[0]));
+
+        if (connDiagTv != null) {
+            List<String> diagDetails = cap != null ? WifiIeParser.buildDiagDetails(cap) : Collections.emptyList();
+            if (diagDetails.isEmpty()) {
+                connDiagTv.setVisibility(View.GONE);
+            } else {
+                StringBuilder dsb = new StringBuilder();
+                for (int i = 0; i < diagDetails.size(); i++) {
+                    if (i > 0) dsb.append("\n");
+                    dsb.append("• ").append(diagDetails.get(i));
+                }
+                connDiagTv.setText(dsb.toString());
+                connDiagTv.setVisibility(View.VISIBLE);
+            }
         }
+    }
+
+    public static Models.WifiApInfo findConnectedAp(Models.WifiConnectionInfo conn, List<Models.WifiApInfo> aps) {
+        if (conn == null || !conn.connected || aps == null || aps.isEmpty()) return null;
+        if (conn.bssid != null && !conn.bssid.isEmpty()) {
+            for (Models.WifiApInfo ap : aps) {
+                if (ap != null && ap.bssid != null && ap.bssid.equalsIgnoreCase(conn.bssid)) {
+                    return ap;
+                }
+            }
+        }
+        for (Models.WifiApInfo ap : aps) {
+            if (ap != null && ap.isConnected) return ap;
+        }
+        return null;
+    }
+
+    public static String formatRoamingProtocols(Models.WifiApInfo ap) {
+        if (ap == null) return "";
+        StringBuilder sb = new StringBuilder();
+        if (ap.has11k) sb.append("11k");
+        if (ap.has11v) {
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append("11v");
+        }
+        if (ap.has11r) {
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append("11r");
+        }
+        return sb.length() > 0 ? ("802." + sb) : "";
+    }
+
+    public static boolean isDisplayableVendor(String vendor) {
+        if (vendor == null) return false;
+        String v = vendor.trim();
+        if (v.isEmpty() || "--".equals(v) || "未知".equals(v)) return false;
+        return !v.contains("随机") && !v.contains("本地 MAC");
+    }
+
+    public static String formatConnectionRate(int tx, int rx, int maxTx, int maxRx) {
+        if (tx > 0 && rx > 0) {
+            String base = tx + " / " + rx + " Mbps";
+            if (maxTx >= tx && maxRx >= rx) {
+                return base + "\n上限 " + maxTx + " / " + maxRx + " Mbps";
+            }
+            return base;
+        }
+        if (tx > 0) {
+            return maxTx >= tx ? (tx + " Mbps\n上限 " + maxTx + " Mbps") : (tx + " Mbps");
+        }
+        if (rx > 0) {
+            return maxRx >= rx ? (rx + " Mbps\n上限 " + maxRx + " Mbps") : (rx + " Mbps");
+        }
+        return "--";
+    }
+
+    public static String formatQbssLoad(int utilPct, int staCount) {
+        if (utilPct >= 0 && staCount >= 0) {
+            return String.format(Locale.US, "利用率 %d%% · 终端 %d", utilPct, staCount);
+        }
+        if (utilPct >= 0) {
+            return String.format(Locale.US, "利用率 %d%%", utilPct);
+        }
+        if (staCount >= 0) {
+            return String.format(Locale.US, "终端 %d", staCount);
+        }
+        return "未广播";
     }
 
     private int countCoChannelAps(int channel, String band, String excludeBssid) {
@@ -1605,12 +1810,12 @@ public class WifiPageController {
 
         addDetailSectionTitleStatic(ctx, box, "信号");
         box.addView(UiKit.kvRow(ctx, "RSSI",
-                String.format(Locale.US, "%ddBm · 约%.1fm", ap.rssiDbm, estDist),
+                String.format(Locale.US, "%d dBm · 约 %.1f m", ap.rssiDbm, estDist),
                 RFMath.wifiRssiColor(ap.rssiDbm)));
         box.addView(UiKit.kvRow(ctx, "信号质量", ap.signalPct + "%", RFMath.wifiRssiColor(ap.rssiDbm)));
         if (ap.detectCount > 0 && ap.minRssiDbm <= ap.maxRssiDbm) {
-            box.addView(UiKit.kvRow(ctx, "信号波动",
-                    String.format(Locale.US, "%d / %d / %d dBm (最小/均/最大)",
+            box.addView(UiKit.kvRow(ctx, "信号波动\n(Min/Avg/Max)",
+                    String.format(Locale.US, "%d / %d / %d dBm",
                             ap.minRssiDbm, ap.avgRssiDbm, ap.maxRssiDbm), 0));
         }
         if (ap.detectCount > 0) {
@@ -1637,11 +1842,11 @@ public class WifiPageController {
         box.addView(UiKit.kvRow(ctx, "中心信道", ap.centerChannel > 0 ? String.valueOf(ap.centerChannel) : "--", 0));
         box.addView(UiKit.kvRow(ctx, "辅助信道", valOrDash(ap.secondaryChannel), 0));
         int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
-        box.addView(UiKit.kvRow(ctx, "中心频率", cf + "MHz", 0));
-        box.addView(UiKit.kvRow(ctx, "频宽", ap.channelWidthMHz + "MHz", 0));
+        box.addView(UiKit.kvRow(ctx, "中心频率", cf > 0 ? (cf + " MHz") : "--", 0));
+        box.addView(UiKit.kvRow(ctx, "频宽", ap.channelWidthMHz > 0 ? (ap.channelWidthMHz + " MHz") : "--", 0));
         box.addView(UiKit.kvRow(ctx, "Guard Interval", valOrDash(ap.guardInterval), 0));
-        box.addView(UiKit.kvRow(ctx, "空间流", ap.spatialStreams > 0 ? (ap.spatialStreams + "SS") : "--", 0));
-        box.addView(UiKit.kvRow(ctx, "最大发射功率", ap.maxPowerDbm != Integer.MIN_VALUE ? (ap.maxPowerDbm + "dBm") : "--", 0));
+        box.addView(UiKit.kvRow(ctx, "空间流", ap.spatialStreams > 0 ? (ap.spatialStreams + " SS") : "--", 0));
+        box.addView(UiKit.kvRow(ctx, "最大发射功率", ap.maxPowerDbm != Integer.MIN_VALUE ? (ap.maxPowerDbm + " dBm") : "--", 0));
 
         addDetailSectionTitleStatic(ctx, box, "速率与协议");
         box.addView(UiKit.kvRow(ctx, "Wi-Fi 世代", valOrDash(ap.wifiGeneration), 0));
@@ -1649,9 +1854,9 @@ public class WifiPageController {
         box.addView(UiKit.kvRow(ctx, "802.11 修订", valOrDash(ap.amendments), 0));
         box.addView(UiKit.kvRow(ctx, "最低 MCS 速率", WifiIeParser.formatRateMbps(ap.minMcsRateMbps), 0));
         box.addView(UiKit.kvRow(ctx, "最高 MCS 速率", WifiIeParser.formatRateMbps(ap.maxMcsRateMbps), 0));
-        box.addView(UiKit.kvRow(ctx, "支持速率", ap.supportedRates.isEmpty() ? "--" : (ap.supportedRates + "Mbps"), 0));
-        box.addView(UiKit.kvRow(ctx, "扩展支持速率", ap.extSupportedRates.isEmpty() ? "--" : (ap.extSupportedRates + "Mbps"), 0));
-        box.addView(UiKit.kvRow(ctx, "基本速率集", ap.basicRateSet.isEmpty() ? "--" : (ap.basicRateSet + "Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "支持速率", ap.supportedRates.isEmpty() ? "--" : (ap.supportedRates + " Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "扩展支持速率", ap.extSupportedRates.isEmpty() ? "--" : (ap.extSupportedRates + " Mbps"), 0));
+        box.addView(UiKit.kvRow(ctx, "基本速率集", ap.basicRateSet.isEmpty() ? "--" : (ap.basicRateSet + " Mbps"), 0));
         box.addView(UiKit.kvRow(ctx, "信道利用率", ap.channelUtilPct >= 0 ? ap.channelUtilPct + "%" : "--",
                 ap.channelUtilPct > 75 ? RFMath.COLOR_POOR : (ap.channelUtilPct > 50 ? RFMath.COLOR_FAIR : 0)));
         box.addView(UiKit.kvRow(ctx, "在线终端数", ap.stationCount >= 0 ? String.valueOf(ap.stationCount) : "--", 0));
@@ -1690,8 +1895,24 @@ public class WifiPageController {
         if (ap.ieCount > 0) {
             box.addView(UiKit.kvRow(ctx, "IE 统计", ap.ieCount + " 项 / " + ap.ieTotalBytes + " B", UiKit.TEXT_SUB));
         }
-        if (ap.diagBadges != null && !ap.diagBadges.isEmpty()) {
-            box.addView(UiKit.kvRow(ctx, "诊断提示", ap.diagBadges, 0xFFF59E0B));
+        List<String> diagDetails = WifiIeParser.buildDiagDetails(ap);
+        if (!diagDetails.isEmpty()) {
+            addDetailSectionTitleStatic(ctx, box, "诊断提示");
+            StringBuilder dsb = new StringBuilder();
+            for (int i = 0; i < diagDetails.size(); i++) {
+                if (i > 0) dsb.append("\n\n");
+                dsb.append("• ").append(diagDetails.get(i));
+            }
+            TextView diagTv = new TextView(ctx);
+            diagTv.setText(dsb.toString());
+            diagTv.setTextColor(0xFFFDE68A);
+            diagTv.setTextSize(11.5f);
+            diagTv.setLineSpacing(UiKit.dp(ctx, 2), 1.05f);
+            diagTv.setTextIsSelectable(true);
+            diagTv.setBackground(UiKit.roundedBg(ctx, 0xFF292112, 0xFF78350F, 6));
+            int dp = UiKit.dp(ctx, 10);
+            diagTv.setPadding(dp, dp, dp, dp);
+            box.addView(diagTv);
         }
 
         if (ap.capabilities != null && !ap.capabilities.isEmpty()) {

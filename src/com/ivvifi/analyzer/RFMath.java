@@ -293,10 +293,6 @@ public final class RFMath {
                 }
             }
         }
-        int firstByte = (val >> 16) & 0xFF;
-        if ((firstByte & 0x02) != 0 && (firstByte & 0x01) == 0) {
-            return "随机/本地 MAC";
-        }
         return "";
     }
 

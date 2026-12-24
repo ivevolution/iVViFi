@@ -477,7 +477,7 @@ public class WifiCollector {
             info.frequencyMHz = wi.getFrequency();
             info.channel = RFMath.wifiFreqToChannel(info.frequencyMHz);
             info.band = RFMath.wifiBandLabel(info.frequencyMHz);
-            info.linkSpeedMbps = wi.getLinkSpeed();
+            info.linkSpeedMbps = Math.max(0, wi.getLinkSpeed());
             if (Build.VERSION.SDK_INT >= 29) {
                 info.txLinkSpeedMbps = Api29WifiHelper.getTxLinkSpeed(wi, info.linkSpeedMbps);
                 info.rxLinkSpeedMbps = Api29WifiHelper.getRxLinkSpeed(wi, info.linkSpeedMbps);
@@ -633,11 +633,11 @@ public class WifiCollector {
     private static final class Api29WifiHelper {
         static int getTxLinkSpeed(WifiInfo wi, int fallback) {
             if (Build.VERSION.SDK_INT < 29 || wi == null) return fallback;
-            try { return wi.getTxLinkSpeedMbps(); } catch (Throwable t) { return fallback; }
+            try { int v = wi.getTxLinkSpeedMbps(); return v > 0 ? v : fallback; } catch (Throwable t) { return fallback; }
         }
         static int getRxLinkSpeed(WifiInfo wi, int fallback) {
             if (Build.VERSION.SDK_INT < 29 || wi == null) return fallback;
-            try { return wi.getRxLinkSpeedMbps(); } catch (Throwable t) { return fallback; }
+            try { int v = wi.getRxLinkSpeedMbps(); return v > 0 ? v : fallback; } catch (Throwable t) { return fallback; }
         }
     }
 

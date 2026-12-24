@@ -196,6 +196,9 @@ public final class DeviceCollector {
                 if (Build.VERSION.SDK_INT >= 30) {
                     Api30WifiCapHelper.fillWifiCaps(wm, m);
                 }
+                if (Build.VERSION.SDK_INT >= 31) {
+                    Api31WifiCapHelper.fill(wm, m);
+                }
                 m.put("Wi-Fi P2P", wm.isP2pSupported() ? "支持" : "不支持");
                 m.put("Wi-Fi Aware", pm.hasSystemFeature(PackageManager.FEATURE_WIFI_AWARE) ? "支持" : "不支持");
                 if (Build.VERSION.SDK_INT >= 28) {
@@ -279,12 +282,18 @@ public final class DeviceCollector {
             try {
                 m.put("Wi-Fi 6GHz", wm.is6GHzBandSupported() ? "支持" : "不支持");
                 m.put("Wi-Fi 6 (11ax)", wm.isWifiStandardSupported(6) ? "支持" : "不支持");
-                if (Build.VERSION.SDK_INT >= 31) {
-                    m.put("WPA3-SAE H2E", wm.isWpa3SaeH2eSupported() ? "支持" : "不支持");
-                }
                 if (Build.VERSION.SDK_INT >= 33) {
                     m.put("Wi-Fi 7 (11be)", wm.isWifiStandardSupported(8) ? "支持" : "不支持");
                 }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static final class Api31WifiCapHelper {
+        static void fill(WifiManager wm, Map<String, String> m) {
+            if (Build.VERSION.SDK_INT < 31 || wm == null) return;
+            try {
+                m.put("WPA3-SAE H2E", wm.isWpa3SaeH2eSupported() ? "支持" : "不支持");
             } catch (Throwable ignored) {}
         }
     }

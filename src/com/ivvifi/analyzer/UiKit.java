@@ -87,9 +87,9 @@ public final class UiKit {
         k.setText(key);
         k.setTextColor(TEXT_SUB);
         k.setTextSize(12f);
-        k.setSingleLine(true);
-        k.setEllipsize(TextUtils.TruncateAt.END);
-        k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f));
+        k.setLineSpacing(dp(ctx, 2), 1.0f);
+        k.setPadding(0, 0, dp(ctx, 8), 0);
+        k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f));
 
         TextView v = new TextView(ctx);
         v.setText(value != null ? value : "--");
@@ -189,8 +189,8 @@ public final class UiKit {
                 k.setText(key);
                 k.setTextColor(TEXT_SUB);
                 k.setTextSize(12f);
-                k.setSingleLine(true);
-                k.setEllipsize(TextUtils.TruncateAt.END);
+                k.setLineSpacing(dp(ctx, 2), 1.0f);
+                k.setPadding(0, 0, dp(ctx, 8), 0);
                 k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.92f));
 
                 tv = new TextView(ctx);
@@ -244,6 +244,17 @@ public final class UiKit {
                     }
                 }
                 r.getValue().setVisibility(keep ? View.VISIBLE : View.GONE);
+            }
+            int targetIdx = 0;
+            for (String k : activeKeys) {
+                View v = rowViews.get(k);
+                if (v == null) continue;
+                int curIdx = container.indexOfChild(v);
+                if (curIdx >= 0 && curIdx != targetIdx) {
+                    container.removeViewAt(curIdx);
+                    container.addView(v, Math.min(targetIdx, container.getChildCount()));
+                }
+                targetIdx++;
             }
         }
     }

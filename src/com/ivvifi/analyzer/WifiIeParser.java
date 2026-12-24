@@ -827,9 +827,9 @@ public final class WifiIeParser {
     public static String formatRateMbps(double mbps) {
         if (mbps <= 0) return "--";
         if (Math.abs(mbps - Math.round(mbps)) < 0.05) {
-            return Math.round(mbps) + "Mbps";
+            return Math.round(mbps) + " Mbps";
         }
-        return String.format(Locale.US, "%.1fMbps", mbps);
+        return String.format(Locale.US, "%.1f Mbps", mbps);
     }
 
     private static String joinList(List<String> items) {
@@ -908,6 +908,40 @@ public final class WifiIeParser {
     private static void appendBadge(StringBuilder sb, String tag) {
         if (sb.length() > 0) sb.append(" · ");
         sb.append(tag);
+    }
+
+    public static List<String> buildDiagDetails(Models.WifiApInfo ap) {
+        List<String> items = new ArrayList<>();
+        if (ap == null) return items;
+        if ("2.4G".equals(ap.band)) {
+            if (ap.channel >= 1 && ap.channel <= 13 && ap.channel != 1 && ap.channel != 6 && ap.channel != 11) {
+                items.add("2.4 GHz 信道 " + ap.channel + " 与邻信道重叠，建议改用 1 / 6 / 11 信道。");
+            }
+            if (ap.channelWidthMHz >= 40) {
+                items.add("2.4 GHz 启用了 " + ap.channelWidthMHz + " MHz 宽频，多 AP 环境下易互扰，建议改为 20 MHz。");
+            }
+            if (ap.erpProtection) {
+                items.add("2.4 GHz 处于 802.11b 兼容保护模式，会明显拉低实际速率。");
+            }
+        } else if ("6G".equals(ap.band)) {
+            if (ap.channel > 0 && !RFMath.is6GhzPsc(ap.channel)) {
+                items.add("6 GHz 信道 " + ap.channel + " 非 PSC 优先扫描信道，终端发现与接入可能偏慢。");
+            }
+        }
+        String sec = ap.security != null ? ap.security : "";
+        if (sec.contains("WEP") || sec.equals("WPA") || sec.startsWith("WPA/")) {
+            items.add("使用过时的 " + sec + " 加密，安全性较弱，建议升级为 WPA2-AES 或 WPA3。");
+        }
+        if (ap.extraFlags != null && ap.extraFlags.contains("WPS") && !ap.wpsLocked) {
+            items.add("WPS 已开启且未锁定，存在 PIN 码暴力破解风险，建议关闭。");
+        }
+        if (ap.bssColorConflict) {
+            items.add("与同信道邻近 AP 的 BSS 着色（" + ap.bssColor + "）冲突，会降低 Wi-Fi 6/7 抗干扰效果。");
+        }
+        if (ap.puncturedBitmap != 0) {
+            items.add("已启用 Wi-Fi 7 子信道打孔（" + formatPuncturedBitmap(ap.puncturedBitmap) + "），正在避开局部干扰子信道。");
+        }
+        return items;
     }
 
     /**
@@ -1092,8 +1126,10 @@ public final class WifiIeParser {
         if (ap.spatialReuseInfo != null && !ap.spatialReuseInfo.isEmpty()) {
             sb.append("空间复用: ").append(ap.spatialReuseInfo).append('\n');
         }
-        if (ap.diagBadges != null && !ap.diagBadges.isEmpty()) {
-            sb.append("诊断提示: ").append(ap.diagBadges).append('\n');
+        List<String> diags = buildDiagDetails(ap);
+        if (!diags.isEmpty()) {
+            sb.append("诊断提示:\n");
+            for (String d : diags) sb.append("  - ").append(d).append('\n');
         }
         if (ap.ieCount > 0) {
             sb.append("IE 信息: ").append(ap.ieCount).append(" 项 / ").append(ap.ieTotalBytes).append(" B\n");
@@ -1234,7 +1270,7 @@ public final class WifiIeParser {
         StringBuilder sb = new StringBuilder();
         if (nonSrgOffsetPresent && len >= 2) {
             int maxDbm = -82 + (b[1] & 0xFF);
-            sb.append("OBSS-PD ≤ ").append(maxDbm).append("dBm");
+            sb.append("OBSS-PD ≤ ").append(maxDbm).append(" dBm");
         }
         if (srgPresent) {
             if (sb.length() > 0) sb.append(" · ");
@@ -1291,12 +1327,12 @@ public final class WifiIeParser {
             if (best == null || ap.rssiDbm > best.rssiDbm) best = ap;
         }
         if (best == null) {
-            return new RoamMarginInfo(0, "", "", 0, -100, 0, false, "单 AP (无同 SSID 备选)");
+            return new RoamMarginInfo(0, "", "", 0, -100, 0, false, "无同 SSID 备选");
         }
         int delta = best.rssiDbm - conn.rssiDbm;
         boolean sticky = (conn.rssiDbm <= -70 && delta >= 8);
         String sign = delta >= 0 ? ("+" + delta) : String.valueOf(delta);
-        String summary = String.format(Locale.US, "备 %s CH%d %ddBm (%sdB · %d台%s)",
+        String summary = String.format(Locale.US, "备选 %s CH%d · %d dBm\n差值 %s dB · 共 %d 台%s",
                 best.band, best.channel, best.rssiDbm, sign, peers, sticky ? " · 建议漫游" : "");
         return new RoamMarginInfo(peers, best.bssid, best.band, best.channel, best.rssiDbm, delta, sticky, summary);
     }

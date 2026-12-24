@@ -42,6 +42,6 @@ export ANDROID_SDK=/path/to/android-sdk
 python3 tools/compress_oui.py /path/to/wireshark_manuf assets/oui.bin
 ```
 
-[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.5/iVViFi_v0.1.5.apk)
+[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.6/iVViFi_v0.1.6.apk)
 
 **由AI协助完成开发**
