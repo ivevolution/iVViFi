@@ -209,8 +209,12 @@ public class SnapshotManager {
     }
 
     public Models.ExportResult exportText(Context ctx, String prefix, String ext, String mime, String content) {
-        String fileName = prefix + "_" + fileFmt.format(new Date()) + "." + ext;
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        return exportBytes(ctx, prefix, ext, mime, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static Models.ExportResult exportBytes(Context ctx, String prefix, String ext, String mime, byte[] bytes) {
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String fileName = prefix + "_" + ts + "." + ext;
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 Models.ExportResult msRes = Api29MediaStoreHelper.saveToDownloads(ctx, fileName, mime, bytes);
@@ -231,14 +235,14 @@ public class SnapshotManager {
     }
 
     public static String getAppVersion(Context ctx) {
-        if (ctx == null) return "0.1.3";
+        if (ctx == null) return "0.1.5";
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
                 return pi.versionName;
             }
         } catch (Throwable ignored) {}
-        return "0.1.3";
+        return "0.1.5";
     }
 
     public static String xmlEsc(String s) {

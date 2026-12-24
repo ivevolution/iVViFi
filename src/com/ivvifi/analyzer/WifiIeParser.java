@@ -65,14 +65,89 @@ public final class WifiIeParser {
         }
     }
 
+    public static String ieName(int id, int idExt) {
+        switch (id) {
+            case 0: return "SSID";
+            case 1: return "Supported Rates";
+            case 3: return "DS Parameter";
+            case 5: return "TIM";
+            case 7: return "Country (11d)";
+            case 11: return "QBSS Load";
+            case 32: return "Power Constraint";
+            case 33: return "Power Capability";
+            case 35: return "TPC Report";
+            case 37: return "Channel Switch";
+            case 42: return "ERP";
+            case 45: return "HT Capabilities";
+            case 48: return "RSN (Security)";
+            case 50: return "Extended Rates";
+            case 54: return "Mobility Domain (11r)";
+            case 61: return "HT Operation";
+            case 70: return "RM Enabled (11k)";
+            case 71: return "Multiple BSSID";
+            case 133: return "Cisco CCX";
+            case 201: return "Reduced Neighbor Report";
+            case 244: return "RSN Extension (RSNXE)";
+            case 107: return "Interworking (11u)";
+            case 114: return "Mesh ID";
+            case 127: return "Extended Capabilities (11v)";
+            case 191: return "VHT Capabilities";
+            case 192: return "VHT Operation";
+            case 195: return "Transmit Power Envelope";
+            case 221: return "Vendor Specific";
+            case 255:
+                switch (idExt) {
+                    case 35: return "HE Capabilities";
+                    case 36: return "HE Operation";
+                    case 38: return "MU EDCA";
+                    case 39: return "Spatial Reuse";
+                    case 106: return "EHT Operation";
+                    case 107: return "Multi-Link (MLO)";
+                    case 108: return "EHT Capabilities";
+                    default: return "Extension #" + idExt;
+                }
+            default: return "IE #" + id;
+        }
+    }
+
+    public static String computeChannelRange(int priCh, int centerCh, int widthMHz, String band) {
+        if (priCh <= 0) return "--";
+        if (widthMHz <= 20) return String.valueOf(priCh);
+        if ("2.4G".equals(band)) {
+            int start = Math.max(1, (centerCh > 0 ? centerCh : priCh) - 2);
+            int end = Math.min(14, (centerCh > 0 ? centerCh : priCh) + 2);
+            return start == end ? String.valueOf(start) : (start + "-" + end);
+        }
+        int halfSpan = (widthMHz / 20) * 2 - 2; // 40M->2, 80M->6, 160M->14, 320M->30
+        int ctr = centerCh > 0 ? centerCh : priCh;
+        int start = Math.max(1, ctr - halfSpan);
+        int end = ctr + halfSpan;
+        return start == end ? String.valueOf(start) : (start + "-" + end);
+    }
+
+    public static String formatHex(byte[] data, int maxBytes) {
+        if (data == null || data.length == 0) return "";
+        int n = Math.min(data.length, maxBytes);
+        StringBuilder sb = new StringBuilder(n * 3);
+        for (int i = 0; i < n; i++) {
+            if (i > 0) sb.append(' ');
+            int v = data[i] & 0xFF;
+            sb.append(Character.forDigit((v >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(v & 0xF, 16));
+        }
+        if (data.length > n) sb.append(" ...");
+        return sb.toString().toUpperCase(Locale.US);
+    }
+
     public static boolean isSupportedIe(int id, int idExt) {
         switch (id) {
             case 1: case 7: case 11: case 32: case 33: case 35: case 37:
-            case 45: case 48: case 50: case 54: case 61: case 70:
-            case 107: case 114: case 127: case 191: case 195: case 221:
+            case 42: case 45: case 48: case 50: case 54: case 61: case 70:
+            case 71: case 107: case 114: case 127: case 133: case 191:
+            case 195: case 201: case 221: case 244:
                 return true;
             case 255:
-                return idExt == 35 || idExt == 108;
+                return idExt == 35 || idExt == 36 || idExt == 39 || idExt == 106 || idExt == 108;
             default:
                 return false;
         }
@@ -123,6 +198,9 @@ public final class WifiIeParser {
             case 37: // Channel Switch Announcement
                 st.has11h = true;
                 break;
+            case 42: // ERP Information
+                if ((b[0] & 0x02) != 0) ap.erpProtection = true;
+                break;
             case 45: // HT Capabilities (802.11n)
                 st.hasHt = true;
                 parseHtCaps(b, len, st);
@@ -144,6 +222,9 @@ public final class WifiIeParser {
             case 70: // RM Enabled Capabilities (802.11k)
                 ap.has11k = true;
                 break;
+            case 71: // Multiple BSSID
+                ap.hasMultiBssid = true;
+                break;
             case 107: // Interworking (802.11u)
                 st.has11u = true;
                 break;
@@ -153,6 +234,13 @@ public final class WifiIeParser {
             case 127: // Extended Capabilities
                 if (len >= 3 && ((b[2] & 0x08) != 0)) {
                     ap.has11v = true;
+                }
+                break;
+            case 133: // Cisco CCX AP Name
+                if (len >= 26) {
+                    String ccxName = cleanAscii(b, 10, 16);
+                    if (!ccxName.isEmpty() && ap.apName.isEmpty()) ap.apName = ccxName;
+                    if (ap.stationCount < 0 && len >= 27) ap.stationCount = b[26] & 0xFF;
                 }
                 break;
             case 191: // VHT Capabilities (802.11ac)
@@ -165,13 +253,32 @@ public final class WifiIeParser {
                     st.tpeMaxPower = (int) Math.round(b[1] / 2.0);
                 }
                 break;
+            case 201: // Reduced Neighbor Report
+                ap.hasRnr6g = true;
+                break;
             case 221: // Vendor Specific
                 parseVendorIe(b, len, ap, st);
+                break;
+            case 244: // RSN Extension (RSNXE)
+                parseRsnx(b, len, ap);
                 break;
             case 255: // Element ID Extension
                 if (idExt == 35) { // HE Capabilities (802.11ax)
                     st.hasHe = true;
                     parseHeCaps(b, len, st);
+                } else if (idExt == 36) { // HE Operation (802.11ax)
+                    st.hasHe = true;
+                    if (len >= 4) {
+                        int bc = b[3] & 0xFF;
+                        ap.bssColor = bc & 0x3F;
+                        ap.bssColorDisabled = (bc & 0x80) != 0;
+                    }
+                } else if (idExt == 39) { // Spatial Reuse Parameter Set (802.11ax)
+                    st.hasHe = true;
+                    parseSpatialReuse(b, len, ap);
+                } else if (idExt == 106) { // EHT Operation (802.11be)
+                    st.hasEht = true;
+                    parseEhtOp(b, len, ap);
                 } else if (idExt == 108) { // EHT Capabilities (802.11be)
                     st.hasEht = true;
                     parseEhtCaps(b, len, st);
@@ -416,6 +523,8 @@ public final class WifiIeParser {
                 modelName = cleanAscii(b, pos, tlvLen);
             } else if (tlvType == 0x1024) { // Model Number
                 modelNumber = cleanAscii(b, pos, tlvLen);
+            } else if (tlvType == 0x1057 && tlvLen >= 1) { // AP Setup Locked
+                ap.wpsLocked = (b[pos] & 0xFF) != 0;
             }
             pos += tlvLen;
         }
@@ -740,5 +849,455 @@ public final class WifiIeParser {
             sb.append(items.get(i));
         }
         return sb.toString();
+    }
+
+    private static void parseRsnx(byte[] b, int len, Models.WifiApInfo ap) {
+        if (len < 1) return;
+        int f0 = b[0] & 0xFF;
+        boolean h2e = (f0 & 0x20) != 0 || (f0 & 0x10) != 0;
+        // IEEE 802.11-2020 9.4.2.241: bit 4 = Protected TWT, bit 5 = SAE H2E, bit 6 = SAE-PK
+        boolean saeH2e = (f0 & 0x20) != 0;
+        boolean saePk = (f0 & 0x40) != 0;
+        StringBuilder sb = new StringBuilder();
+        if (saeH2e) sb.append("H2E");
+        if (saePk) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("SAE-PK");
+        }
+        if (sb.length() == 0 && h2e) sb.append("TWT");
+        ap.rsnxFlags = sb.toString();
+    }
+
+    /**
+     * Objective 802.11 configuration and RF diagnostic badges derived strictly from decoded fields.
+     */
+    public static String computeDiagBadges(Models.WifiApInfo ap) {
+        if (ap == null) return "";
+        StringBuilder sb = new StringBuilder();
+        if ("2.4G".equals(ap.band)) {
+            if (ap.channel >= 1 && ap.channel <= 13 && ap.channel != 1 && ap.channel != 6 && ap.channel != 11) {
+                appendBadge(sb, "非1/6/11");
+            }
+            if (ap.channelWidthMHz >= 40) {
+                appendBadge(sb, "2.4G宽频");
+            }
+            if (ap.erpProtection) {
+                appendBadge(sb, "11b保护");
+            }
+        } else if ("6G".equals(ap.band)) {
+            if (ap.channel > 0 && !RFMath.is6GhzPsc(ap.channel)) {
+                appendBadge(sb, "非PSC");
+            }
+        }
+        String sec = ap.security != null ? ap.security : "";
+        if (sec.contains("WEP") || (sec.equals("WPA") || sec.startsWith("WPA/"))) {
+            appendBadge(sb, "过时加密");
+        }
+        if (ap.extraFlags != null && ap.extraFlags.contains("WPS") && !ap.wpsLocked) {
+            appendBadge(sb, "WPS未锁");
+        }
+        if (ap.bssColorConflict) {
+            appendBadge(sb, "着色冲突");
+        }
+        if (ap.puncturedBitmap != 0) {
+            appendBadge(sb, "子信道打孔");
+        }
+        return sb.toString();
+    }
+
+    private static void appendBadge(StringBuilder sb, String tag) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(tag);
+    }
+
+    /**
+     * Expand all 20 MHz channel numbers overlapped by an AP's operating bandwidth.
+     */
+    public static int[] expandOccupiedChannels(Models.WifiApInfo ap) {
+        if (ap == null || ap.channel <= 0) return new int[0];
+        if (ap.channelWidthMHz <= 20) return new int[] { ap.channel };
+        int ctr = ap.centerChannel > 0 ? ap.centerChannel : ap.channel;
+        if ("2.4G".equals(ap.band)) {
+            int start = Math.max(1, ctr - 2);
+            int end = Math.min(13, ctr + 2);
+            int[] out = new int[end - start + 1];
+            for (int i = 0; i < out.length; i++) out[i] = start + i;
+            return out;
+        }
+        int slots = Math.max(1, ap.channelWidthMHz / 20);
+        int halfSpan = slots * 2 - 2;
+        int start = Math.max(1, ctr - halfSpan);
+        int[] out = new int[slots];
+        for (int i = 0; i < slots; i++) out[i] = start + i * 4;
+        return out;
+    }
+
+    public static final class ChannelScore {
+        public final int channel;
+        public final String band;
+        public final int score; // 0..100, higher is cleaner
+        public final int cciCount;
+        public final int obssSecCount;
+        public final int aciCount;
+        public final int avgUtilPct;
+        public final boolean isDfs;
+        public final boolean isPsc;
+
+        public ChannelScore(int channel, String band, int score, int cciCount, int obssSecCount, int aciCount,
+                            int avgUtilPct, boolean isDfs, boolean isPsc) {
+            this.channel = channel;
+            this.band = band;
+            this.score = score;
+            this.cciCount = cciCount;
+            this.obssSecCount = obssSecCount;
+            this.aciCount = aciCount;
+            this.avgUtilPct = avgUtilPct;
+            this.isDfs = isDfs;
+            this.isPsc = isPsc;
+        }
+    }
+
+    /**
+     * Quantitative CCI + ACI + QBSS channel interference scoring for a target band.
+     */
+    public static List<ChannelScore> scoreChannels(List<Models.WifiApInfo> aps, String band) {
+        int[] candidates;
+        if ("2.4G".equals(band)) {
+            candidates = new int[] { 1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13 };
+        } else if ("6G".equals(band)) {
+            candidates = new int[] { 5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213, 229 };
+        } else {
+            candidates = new int[] { 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112,
+                    116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165 };
+        }
+        List<ChannelScore> out = new ArrayList<>(candidates.length);
+        for (int ch : candidates) {
+            double penalty = 0.0;
+            int cci = 0;
+            int obssSec = 0;
+            int aci = 0;
+            int utilSum = 0;
+            int utilCnt = 0;
+            if (aps != null) {
+                for (Models.WifiApInfo ap : aps) {
+                    if (ap.stale || !band.equals(ap.band) || ap.channel <= 0) continue;
+                    double sigW = Math.max(0.05, Math.min(1.0, (ap.rssiDbm + 95.0) / 60.0));
+                    int[] occ = expandOccupiedChannels(ap);
+                    boolean coChannel = false;
+                    for (int oc : occ) {
+                        if (oc == ch) {
+                            coChannel = true;
+                            break;
+                        }
+                    }
+                    if (coChannel) {
+                        if (ap.channel == ch) {
+                            cci++;
+                            penalty += 18.0 * sigW;
+                        } else {
+                            obssSec++;
+                            penalty += 14.0 * sigW;
+                        }
+                        if (ap.channelUtilPct >= 0) {
+                            utilSum += ap.channelUtilPct;
+                            utilCnt++;
+                        }
+                    } else if ("2.4G".equals(band)) {
+                        int minDist = 99;
+                        for (int oc : occ) {
+                            int d = Math.abs(oc - ch);
+                            if (d < minDist) minDist = d;
+                        }
+                        if (minDist >= 1 && minDist <= 4) {
+                            aci++;
+                            double overlap = (5.0 - minDist) / 5.0;
+                            // ACI is more disruptive than CCI in 2.4 GHz due to non-decodable energy
+                            penalty += 22.0 * overlap * sigW;
+                        }
+                    }
+                }
+            }
+            int avgUtil = utilCnt > 0 ? Math.round((float) utilSum / utilCnt) : -1;
+            if (avgUtil > 0) penalty += avgUtil * 0.35;
+            if ("2.4G".equals(band) && ch != 1 && ch != 6 && ch != 11) {
+                penalty += 8.0; // Non-orthogonal 2.4 GHz center penalty
+            }
+            boolean dfs = "5G".equals(band) && RFMath.is5GHzDfsChannel(ch);
+            boolean psc = "6G".equals(band) && RFMath.is6GhzPsc(ch);
+            int score = Math.max(0, Math.min(100, (int) Math.round(100.0 - penalty)));
+            out.add(new ChannelScore(ch, band, score, cci, obssSec, aci, avgUtil, dfs, psc));
+        }
+        java.util.Collections.sort(out, (a, b) -> {
+            int c = Integer.compare(b.score, a.score);
+            if (c != 0) return c;
+            c = Integer.compare(a.cciCount + a.aciCount, b.cciCount + b.aciCount);
+            if (c != 0) return c;
+            return Integer.compare(a.channel, b.channel);
+        });
+        return out;
+    }
+
+    /**
+     * Format a clean, ticket-ready multi-line diagnostic report for one AP.
+     */
+    public static String formatApTextReport(Models.WifiApInfo ap) {
+        if (ap == null) return "";
+        StringBuilder sb = new StringBuilder(512);
+        String ssid = (ap.ssid == null || ap.ssid.isEmpty()) ? "<隐藏 SSID>" : ap.ssid;
+        sb.append("SSID: ").append(ssid).append('\n');
+        sb.append("BSSID: ").append(ap.bssid);
+        if (ap.vendor != null && !ap.vendor.isEmpty()) sb.append(" (").append(ap.vendor).append(')');
+        sb.append('\n');
+        if (ap.apName != null && !ap.apName.isEmpty()) sb.append("AP 名称: ").append(ap.apName).append('\n');
+        if (ap.apModel != null && !ap.apModel.isEmpty()) sb.append("设备型号: ").append(ap.apModel).append('\n');
+        sb.append("信号: ").append(ap.rssiDbm).append(" dBm (")
+                .append(ap.signalPct).append("%, Min/Avg/Max ")
+                .append(ap.minRssiDbm).append('/').append(ap.avgRssiDbm).append('/').append(ap.maxRssiDbm).append(")\n");
+        sb.append("频段/信道: ").append(ap.band).append(" CH ").append(ap.channel);
+        if (ap.channelRange != null && !ap.channelRange.isEmpty()) sb.append(" [").append(ap.channelRange).append(']');
+        sb.append(" · ").append(ap.channelWidthMHz).append(" MHz (").append(ap.frequencyMHz).append(" MHz)\n");
+        sb.append("协议/世代: ").append(ap.wifiGeneration).append(" / ").append(ap.standard);
+        if (ap.spatialStreams > 0) sb.append(" · ").append(ap.spatialStreams).append("x").append(ap.spatialStreams);
+        if (ap.maxMcsRateMbps > 0) sb.append(" · Max ").append(formatRateMbps(ap.maxMcsRateMbps));
+        sb.append('\n');
+        sb.append("安全: ").append(ap.security);
+        if (ap.pmfStatus != null && !ap.pmfStatus.isEmpty()) sb.append(" · PMF ").append(ap.pmfStatus);
+        if (ap.rsnxFlags != null && !ap.rsnxFlags.isEmpty()) sb.append(" · RSNXE ").append(ap.rsnxFlags);
+        sb.append('\n');
+        if (ap.bssColor > 0) {
+            sb.append("BSS 着色: ").append(ap.bssColor);
+            if (ap.bssColorDisabled) sb.append(" (禁用)");
+            else if (ap.bssColorConflict) sb.append(" (同频冲突)");
+            sb.append('\n');
+        }
+        if (ap.stationCount >= 0 || ap.channelUtilPct >= 0) {
+            sb.append("QBSS 负载: ");
+            if (ap.stationCount >= 0) sb.append(ap.stationCount).append(" STA ");
+            if (ap.channelUtilPct >= 0) sb.append("信道占用 ").append(ap.channelUtilPct).append('%');
+            sb.append('\n');
+        }
+        if (ap.has11k || ap.has11v || ap.has11r) {
+            sb.append("漫游协议: ");
+            if (ap.has11k) sb.append("11k ");
+            if (ap.has11v) sb.append("11v ");
+            if (ap.has11r) sb.append("11r");
+            sb.append('\n');
+        }
+        if (ap.mldMac != null && !ap.mldMac.isEmpty()) {
+            sb.append("Wi-Fi 7 MLD: ").append(ap.mldMac).append(" (Link ").append(ap.mloLinkId).append(")\n");
+        }
+        if (ap.puncturedBitmap != 0) {
+            sb.append("Wi-Fi 7 打孔: ").append(formatPuncturedBitmap(ap.puncturedBitmap)).append('\n');
+        }
+        if (ap.spatialReuseInfo != null && !ap.spatialReuseInfo.isEmpty()) {
+            sb.append("空间复用: ").append(ap.spatialReuseInfo).append('\n');
+        }
+        if (ap.diagBadges != null && !ap.diagBadges.isEmpty()) {
+            sb.append("诊断提示: ").append(ap.diagBadges).append('\n');
+        }
+        if (ap.ieCount > 0) {
+            sb.append("IE 信息: ").append(ap.ieCount).append(" 项 / ").append(ap.ieTotalBytes).append(" B\n");
+        }
+        sb.append("检出率: ").append(ap.detectPct).append("% (").append(ap.detectCount).append(" 次)");
+        if (ap.annotation != null && !ap.annotation.isEmpty()) {
+            sb.append("\n备注: ").append(ap.annotation);
+        }
+        return sb.toString();
+    }
+
+    public static byte[] exportTableCsv(List<Models.WifiApInfo> aps) {
+        StringBuilder sb = new StringBuilder(4096);
+        sb.append('\uFEFF');
+        sb.append("SSID,BSSID,Vendor,APName,Model,Band,Channel,ChannelRange,WidthMHz,FreqMHz,RSSI_dBm,MinRSSI,AvgRSSI,MaxRSSI,DetectPct,Generation,Security,PMF,RSNXE,BSSColor,ColorConflict,Stations,UtilPct,11k,11v,11r,Country,IECount,IEBytes,DiagBadges,Annotation\n");
+        if (aps != null) {
+            for (Models.WifiApInfo ap : aps) {
+                csvCell(sb, ap.ssid); sb.append(',');
+                csvCell(sb, ap.bssid); sb.append(',');
+                csvCell(sb, ap.vendor); sb.append(',');
+                csvCell(sb, ap.apName); sb.append(',');
+                csvCell(sb, ap.apModel); sb.append(',');
+                csvCell(sb, ap.band); sb.append(',');
+                sb.append(ap.channel).append(',');
+                csvCell(sb, ap.channelRange); sb.append(',');
+                sb.append(ap.channelWidthMHz).append(',');
+                sb.append(ap.frequencyMHz).append(',');
+                sb.append(ap.rssiDbm).append(',');
+                sb.append(ap.minRssiDbm).append(',');
+                sb.append(ap.avgRssiDbm).append(',');
+                sb.append(ap.maxRssiDbm).append(',');
+                sb.append(ap.detectPct).append(',');
+                csvCell(sb, ap.wifiGeneration); sb.append(',');
+                csvCell(sb, ap.security); sb.append(',');
+                csvCell(sb, ap.pmfStatus); sb.append(',');
+                csvCell(sb, ap.rsnxFlags); sb.append(',');
+                sb.append(ap.bssColor).append(',');
+                sb.append(ap.bssColorConflict ? "YES" : "NO").append(',');
+                sb.append(ap.stationCount >= 0 ? ap.stationCount : "").append(',');
+                sb.append(ap.channelUtilPct >= 0 ? ap.channelUtilPct : "").append(',');
+                sb.append(ap.has11k ? "1" : "0").append(',');
+                sb.append(ap.has11v ? "1" : "0").append(',');
+                sb.append(ap.has11r ? "1" : "0").append(',');
+                csvCell(sb, ap.countryCode); sb.append(',');
+                sb.append(ap.ieCount).append(',');
+                sb.append(ap.ieTotalBytes).append(',');
+                csvCell(sb, ap.diagBadges); sb.append(',');
+                csvCell(sb, ap.annotation); sb.append('\n');
+            }
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void csvCell(StringBuilder sb, String v) {
+        if (v == null || v.isEmpty()) return;
+        boolean quote = v.indexOf(',') >= 0 || v.indexOf('"') >= 0 || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0;
+        if (!quote) {
+            sb.append(v);
+            return;
+        }
+        sb.append('"');
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '"') sb.append("\"\"");
+            else sb.append(c);
+        }
+        sb.append('"');
+    }
+
+    public static byte[] exportTableHtml(List<Models.WifiApInfo> aps) {
+        StringBuilder sb = new StringBuilder(8192);
+        int count = aps != null ? aps.size() : 0;
+        sb.append("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
+          .append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+          .append("<title>iVViFi Wi-Fi 诊断报告</title><style>")
+          .append("body{font-family:-apple-system,sans-serif;background:#0d1117;color:#e6edf3;margin:16px;font-size:13px}")
+          .append("h2{margin:0 0 8px;font-size:18px}p{color:#8b949e;margin:0 0 12px}")
+          .append("table{border-collapse:collapse;width:100%;font-size:12px}")
+          .append("th,td{border:1px solid #30363d;padding:5px 7px;text-align:left;white-space:nowrap}")
+          .append("th{background:#161b22;color:#58a6ff;position:sticky;top:0}")
+          .append("tr:nth-child(even){background:#131820}.warn{color:#f85149}.ok{color:#3fb950}")
+          .append("</style></head><body><h2>iVViFi Wi-Fi 射频报告</h2><p>共 ").append(count).append(" 个 AP</p>")
+          .append("<div style=\"overflow-x:auto\"><table><thead><tr>")
+          .append("<th>SSID</th><th>BSSID</th><th>厂商</th><th>频段</th><th>信道</th><th>带宽</th>")
+          .append("<th>RSSI</th><th>检出率</th><th>世代</th><th>安全</th><th>BSS着色</th><th>负载</th><th>诊断提示</th><th>备注</th>")
+          .append("</tr></thead><tbody>");
+        if (aps != null) {
+            for (Models.WifiApInfo ap : aps) {
+                sb.append("<tr><td>").append(escHtml(ap.ssid == null || ap.ssid.isEmpty() ? "<隐藏>" : ap.ssid))
+                  .append("</td><td>").append(escHtml(ap.bssid))
+                  .append("</td><td>").append(escHtml(ap.vendor))
+                  .append("</td><td>").append(escHtml(ap.band))
+                  .append("</td><td>").append(ap.channel)
+                  .append(ap.channelRange != null && !ap.channelRange.isEmpty() ? " [" + escHtml(ap.channelRange) + "]" : "")
+                  .append("</td><td>").append(ap.channelWidthMHz).append("M")
+                  .append("</td><td class=\"").append(ap.rssiDbm >= -67 ? "ok" : (ap.rssiDbm <= -82 ? "warn" : "")).append("\">")
+                  .append(ap.rssiDbm).append(" dBm")
+                  .append("</td><td>").append(ap.detectPct).append('%')
+                  .append("</td><td>").append(escHtml(ap.wifiGeneration))
+                  .append("</td><td>").append(escHtml(ap.security))
+                  .append("</td><td class=\"").append(ap.bssColorConflict ? "warn" : "").append("\">")
+                  .append(ap.bssColor > 0 ? ap.bssColor + (ap.bssColorConflict ? " !" : "") : "--")
+                  .append("</td><td>").append(ap.channelUtilPct >= 0 ? ap.channelUtilPct + "%" : "--")
+                  .append("</td><td class=\"warn\">").append(escHtml(ap.diagBadges))
+                  .append("</td><td>").append(escHtml(ap.annotation))
+                  .append("</td></tr>");
+            }
+        }
+        sb.append("</tbody></table></div></body></html>");
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String escHtml(String s) {
+        if (s == null || s.isEmpty()) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    private static void parseEhtOp(byte[] b, int len, Models.WifiApInfo ap) {
+        if (len < 1) return;
+        int params = b[0] & 0xFF;
+        boolean opInfoPresent = (params & 0x01) != 0;
+        boolean disabledBitmapPresent = (params & 0x02) != 0;
+        if (opInfoPresent && disabledBitmapPresent && len >= 10) {
+            ap.puncturedBitmap = (b[8] & 0xFF) | ((b[9] & 0xFF) << 8);
+        }
+    }
+
+    private static void parseSpatialReuse(byte[] b, int len, Models.WifiApInfo ap) {
+        if (len < 1) return;
+        int ctrl = b[0] & 0xFF;
+        boolean nonSrgDisallowed = (ctrl & 0x02) != 0;
+        boolean nonSrgOffsetPresent = (ctrl & 0x04) != 0;
+        boolean srgPresent = (ctrl & 0x08) != 0;
+        if (nonSrgDisallowed && !srgPresent) {
+            ap.spatialReuseInfo = "OBSS-PD禁用";
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (nonSrgOffsetPresent && len >= 2) {
+            int maxDbm = -82 + (b[1] & 0xFF);
+            sb.append("OBSS-PD ≤ ").append(maxDbm).append("dBm");
+        }
+        if (srgPresent) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("SRG");
+        }
+        if (sb.length() == 0) sb.append("已启用");
+        ap.spatialReuseInfo = sb.toString();
+    }
+
+    public static String formatPuncturedBitmap(int bitmap) {
+        if (bitmap == 0) return "无";
+        int bits = Integer.bitCount(bitmap & 0xFFFF);
+        return String.format(Locale.US, "0x%04X (%d子信道)", bitmap & 0xFFFF, bits);
+    }
+
+    public static final class RoamMarginInfo {
+        public final int peerCount;
+        public final String bestPeerBssid;
+        public final String bestPeerBand;
+        public final int bestPeerChannel;
+        public final int bestPeerRssi;
+        public final int deltaDb;
+        public final boolean stickyWarning;
+        public final String summary;
+
+        public RoamMarginInfo(int peerCount, String bestPeerBssid, String bestPeerBand,
+                              int bestPeerChannel, int bestPeerRssi, int deltaDb,
+                              boolean stickyWarning, String summary) {
+            this.peerCount = peerCount;
+            this.bestPeerBssid = bestPeerBssid;
+            this.bestPeerBand = bestPeerBand;
+            this.bestPeerChannel = bestPeerChannel;
+            this.bestPeerRssi = bestPeerRssi;
+            this.deltaDb = deltaDb;
+            this.stickyWarning = stickyWarning;
+            this.summary = summary;
+        }
+    }
+
+    /**
+     * Evaluate same-SSID roaming margin and sticky-client risk against active peer APs.
+     */
+    public static RoamMarginInfo computeRoamMargin(Models.WifiConnectionInfo conn, List<Models.WifiApInfo> aps) {
+        if (conn == null || !conn.connected || conn.ssid == null || conn.ssid.isEmpty() || aps == null) {
+            return new RoamMarginInfo(0, "", "", 0, -100, 0, false, "--");
+        }
+        int peers = 0;
+        Models.WifiApInfo best = null;
+        for (Models.WifiApInfo ap : aps) {
+            if (ap == null || ap.stale) continue;
+            if (!conn.ssid.equals(ap.ssid)) continue;
+            if (conn.bssid != null && conn.bssid.equalsIgnoreCase(ap.bssid)) continue;
+            peers++;
+            if (best == null || ap.rssiDbm > best.rssiDbm) best = ap;
+        }
+        if (best == null) {
+            return new RoamMarginInfo(0, "", "", 0, -100, 0, false, "单 AP (无同 SSID 备选)");
+        }
+        int delta = best.rssiDbm - conn.rssiDbm;
+        boolean sticky = (conn.rssiDbm <= -70 && delta >= 8);
+        String sign = delta >= 0 ? ("+" + delta) : String.valueOf(delta);
+        String summary = String.format(Locale.US, "备 %s CH%d %ddBm (%sdB · %d台%s)",
+                best.band, best.channel, best.rssiDbm, sign, peers, sticky ? " · 建议漫游" : "");
+        return new RoamMarginInfo(peers, best.bssid, best.band, best.channel, best.rssiDbm, delta, sticky, summary);
     }
 }

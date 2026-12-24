@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Interactive indoor Wi-Fi survey heatmap with pinch/pan floorplan support,
@@ -63,7 +64,12 @@ public class WifiHeatmapView extends View {
 
     private OnSampleTapListener tapListener;
     private final ExecutorService idwExecutor = Executors.newSingleThreadExecutor();
-    private int idwGeneration = 0;
+    private final AtomicInteger idwGeneration = new AtomicInteger(0);
+    private int sampleVersion = 0;
+    private int cachedVersion = -1;
+    private String cachedTarget = "";
+    private final float[] matrixVals = new float[9];
+    private final float[] touchPt = new float[2];
 
     private final Paint bgPaint = new Paint();
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -201,6 +207,7 @@ public class WifiHeatmapView extends View {
         if (s == null) return;
         synchronized (samples) {
             samples.add(s);
+            sampleVersion++;
         }
         rebuildIdwAsync();
         persistSamplesAsync();
@@ -208,7 +215,7 @@ public class WifiHeatmapView extends View {
 
     public void undoLastSample() {
         synchronized (samples) {
-            if (!samples.isEmpty()) samples.remove(samples.size() - 1);
+            if (!samples.isEmpty()) { samples.remove(samples.size() - 1); sampleVersion++; }
         }
         rebuildIdwAsync();
         persistSamplesAsync();
@@ -217,8 +224,14 @@ public class WifiHeatmapView extends View {
     public void clearSamples() {
         synchronized (samples) {
             samples.clear();
+            sampleVersion++;
         }
-        cachedIdwBitmap = null;
+        idwGeneration.incrementAndGet();
+        Bitmap old = this.cachedIdwBitmap;
+        this.cachedIdwBitmap = null;
+        cachedVersion = -1;
+        cachedTarget = "";
+        if (old != null && !old.isRecycled()) old.recycle();
         invalidate();
         persistSamplesAsync();
     }
@@ -319,7 +332,8 @@ public class WifiHeatmapView extends View {
                 long dt = System.currentTimeMillis() - downTimeMs;
                 if (!isDragging && !didScale && dt < 280 && tapListener != null && contentRect.width() > 0) {
                     if (viewMatrix.invert(inverseMatrix)) {
-                        float[] pt = new float[]{event.getX(), event.getY()};
+                        touchPt[0] = event.getX(); touchPt[1] = event.getY();
+                        float[] pt = touchPt;
                         inverseMatrix.mapPoints(pt);
                         if (contentRect.contains(pt[0], pt[1])) {
                             float nx = (pt[0] - contentRect.left) / contentRect.width();
@@ -338,7 +352,7 @@ public class WifiHeatmapView extends View {
     private void clampMatrix() {
         float w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float[] vals = new float[9];
+        float[] vals = matrixVals;
         viewMatrix.getValues(vals);
         float scale = vals[Matrix.MSCALE_X];
         float tx = vals[Matrix.MTRANS_X];
@@ -352,33 +366,67 @@ public class WifiHeatmapView extends View {
         }
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        Bitmap old = this.cachedIdwBitmap;
+        this.cachedIdwBitmap = null;
+        cachedVersion = -1;
+        if (old != null && !old.isRecycled()) old.recycle();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (cachedIdwBitmap == null && getSampleCount() > 0) {
+            rebuildIdwAsync();
+        }
+    }
+
     private void rebuildIdwAsync() {
         final List<Models.HeatmapSample> snapshot;
+        final int ver;
         synchronized (samples) {
             snapshot = new ArrayList<>(samples);
+            ver = sampleVersion;
         }
         final String target = this.targetBssid;
-        final int gen = ++idwGeneration;
+        if (cachedIdwBitmap != null && !cachedIdwBitmap.isRecycled()
+                && cachedVersion == ver && target.equals(cachedTarget)) {
+            return;
+        }
+        final int gen = idwGeneration.incrementAndGet();
 
         if (snapshot.isEmpty()) {
-            cachedIdwBitmap = null;
-            postInvalidate();
+            post(() -> {
+                if (gen != idwGeneration.get()) return;
+                Bitmap old = this.cachedIdwBitmap;
+                this.cachedIdwBitmap = null;
+                cachedVersion = -1;
+                if (old != null && !old.isRecycled()) old.recycle();
+                invalidate();
+            });
             return;
         }
 
-        idwExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                if (gen != idwGeneration) return;
-                Bitmap bmp = computeIdwBitmap(snapshot, target);
-                if (gen == idwGeneration) {
-                    cachedIdwBitmap = bmp;
-                    postInvalidate();
-                } else if (bmp != null) {
-                    bmp.recycle();
-                }
-            }
-        });
+        try {
+            idwExecutor.execute(() -> {
+                if (gen != idwGeneration.get()) return;
+                final Bitmap bmp = computeIdwBitmap(snapshot, target);
+                post(() -> {
+                    if (gen == idwGeneration.get()) {
+                        Bitmap old = this.cachedIdwBitmap;
+                        this.cachedIdwBitmap = bmp;
+                        cachedVersion = ver;
+                        cachedTarget = target;
+                        invalidate();
+                        if (old != null && old != bmp && !old.isRecycled()) old.recycle();
+                    } else if (bmp != null && !bmp.isRecycled()) {
+                        bmp.recycle();
+                    }
+                });
+            });
+        } catch (Throwable ignored) {}
     }
 
     private Bitmap computeIdwBitmap(List<Models.HeatmapSample> pts, String target) {
@@ -592,6 +640,7 @@ public class WifiHeatmapView extends View {
                         synchronized (samples) {
                             samples.clear();
                             samples.addAll(loaded);
+                            sampleVersion++;
                         }
                         rebuildIdwAsync();
                     }

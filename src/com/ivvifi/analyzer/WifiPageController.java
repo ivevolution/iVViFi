@@ -1,13 +1,18 @@
 package com.ivvifi.analyzer;
 
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.provider.Settings;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -26,7 +31,13 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -53,7 +64,9 @@ public class WifiPageController {
 
     // Sub 0: 概览 (主要参数 -> 信号趋势 -> 信道 -> AP列表)
     private UiKit.KvTableHelper connKv;
+    private Button throttleBadgeBtn;
     private Button scanIntervalBtn;
+    private String lastScanIntervalText = "";
     private SignalChartView wifiChart;
     private Button trackApBtn;
     private final LinkedHashSet<String> trackedBssids = new LinkedHashSet<>();
@@ -73,13 +86,32 @@ public class WifiPageController {
     private boolean showVendorInApList = false;
     private boolean listShow24 = true, listShow56 = true;
     private Button btnSortRssi, btnSortSsid, btnSortAp;
-    private Button btnList24, btnList56;
+    private Button btnList24, btnList56, btnListFilter;
+    private boolean filterPanelVisible = false;
+    private String filterKeyword = "";
+    private int filterSec = 0; // 0=全部, 1=开放, 2=WPA2, 3=WPA3
+    private int filterMinRssi = -120; // -120=不限, -70, -80
+    private boolean filterOnlyNoted = false;
+    private boolean filterOnlyTracked = false;
+    private Button btnFilterNoted, btnFilterTracked;
+    private LinearLayout apFilterPanel;
+    private EditText apFilterEdit;
+    private final Button[] secFilterBtns = new Button[4];
+    private final Button[] rssiFilterBtns = new Button[3];
+    private long lastRenderedScanWallMs = -1L;
+    private int lastRenderedApCount = -1;
+    private String lastRenderedConnBssid = null;
+    private int lastRenderedAnnotVer = -1;
+    private boolean forceOverviewRefresh = true;
     private TextView apHdrCol1Tv;
     private TextView apSummaryTv;
     private LinearLayout apListContainer;
     private TextView apEmptyTv;
     private UiKit.VirtualListHelper<Models.WifiApInfo, ApRowHolder> apVirtualList;
     private List<Models.WifiApInfo> currentOrderedAps = Collections.emptyList();
+    private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger listSeq = new AtomicInteger(0);
 
     private static final class ApRowHolder {
         final LinearLayout wrapper;
@@ -128,6 +160,8 @@ public class WifiPageController {
     }
 
     public void shutdown() {
+        mainHandler.removeCallbacksAndMessages(null);
+        bgExecutor.shutdownNow();
         if (heatmapView != null) heatmapView.shutdown();
     }
 
@@ -163,6 +197,7 @@ public class WifiPageController {
 
     private void selectSubTab(int idx) {
         activeSubTab = idx;
+        if (idx == 0) forceOverviewRefresh = true;
         for (int i = 0; i < subTabBtns.size(); i++) {
             boolean act = (i == idx);
             Button b = subTabBtns.get(i);
@@ -185,6 +220,11 @@ public class WifiPageController {
         hdrRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = UiKit.cardTitle(ctx, "连接信息");
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        throttleBadgeBtn = UiKit.chipButton(ctx, "节流中", false);
+        throttleBadgeBtn.setTextColor(UiKit.BG_DARK);
+        throttleBadgeBtn.setBackground(UiKit.roundedBg(ctx, RFMath.COLOR_FAIR, UiKit.BORDER_COLOR, 6));
+        throttleBadgeBtn.setVisibility(View.GONE);
+        throttleBadgeBtn.setOnClickListener(v -> showThrottleGuideDialog());
         scanIntervalBtn = UiKit.chipButton(ctx, "", false);
         scanIntervalBtn.setTextColor(UiKit.ACCENT_CYAN);
         scanIntervalBtn.setOnClickListener(v -> showScanIntervalDialog());
@@ -192,6 +232,7 @@ public class WifiPageController {
         Button scanBtn = UiKit.chipButton(ctx, "扫描", false);
         scanBtn.setOnClickListener(v -> { if (host != null) host.onTriggerWifiScan(); });
         hdrRow.addView(title);
+        hdrRow.addView(throttleBadgeBtn);
         hdrRow.addView(scanIntervalBtn);
         hdrRow.addView(scanBtn);
         connCard.addView(hdrRow);
@@ -349,7 +390,29 @@ public class WifiPageController {
         });
         ctrlRow.addView(btnList24);
         ctrlRow.addView(btnList56);
+        btnListFilter = UiKit.chipButton(ctx, "筛选", false);
+        btnListFilter.setOnClickListener(v -> {
+            filterPanelVisible = !filterPanelVisible;
+            if (apFilterPanel != null) {
+                apFilterPanel.setVisibility(filterPanelVisible ? View.VISIBLE : View.GONE);
+            }
+            updateFilterButtonUi();
+        });
+        ctrlRow.addView(btnListFilter);
+        Button btnSummary = UiKit.chipButton(ctx, "汇总", false);
+        btnSummary.setOnClickListener(v -> WifiSummaryDialog.show(ctx, latestAps, () -> {
+            forceOverviewRefresh = true;
+            if (host != null) host.onTriggerWifiScan();
+        }));
+        ctrlRow.addView(btnSummary);
+        Button btnEvents = UiKit.chipButton(ctx, "事件", false);
+        btnEvents.setOnClickListener(v -> WifiSummaryDialog.showEventTimeline(ctx));
+        ctrlRow.addView(btnEvents);
+        Button btnExport = UiKit.chipButton(ctx, "导出", false);
+        btnExport.setOnClickListener(v -> showWifiExportMenu(ctx, latestAps));
+        ctrlRow.addView(btnExport);
         updateListBandButtons();
+        updateFilterButtonUi();
         ctrlHsv.addView(ctrlRow);
         ctrlBar.addView(ctrlHsv);
 
@@ -362,6 +425,9 @@ public class WifiPageController {
         btnListDetail.setOnClickListener(v -> openDetailedApPage());
         ctrlBar.addView(btnListDetail);
         listCard.addView(ctrlBar);
+
+        apFilterPanel = buildApFilterPanel();
+        listCard.addView(apFilterPanel);
 
         // AP table header
         listCard.addView(buildApTableHeader());
@@ -415,6 +481,135 @@ public class WifiPageController {
         hdr.addView(tableCell("RSSI", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
         hdr.addView(tableCell("协议", 1.1f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
         return hdr;
+    }
+
+    private LinearLayout buildApFilterPanel() {
+        LinearLayout panel = new LinearLayout(ctx);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(UiKit.roundedBg(ctx, UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+        int p = UiKit.dp(ctx, 6);
+        panel.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.bottomMargin = UiKit.dp(ctx, 6);
+        panel.setLayoutParams(plp);
+        panel.setVisibility(View.GONE);
+
+        LinearLayout searchRow = new LinearLayout(ctx);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        apFilterEdit = new EditText(ctx);
+        apFilterEdit.setHint("搜索 SSID / BSSID / 厂商 / 备注");
+        apFilterEdit.setHintTextColor(UiKit.TEXT_SUB);
+        apFilterEdit.setTextColor(UiKit.TEXT_PRIMARY);
+        apFilterEdit.setTextSize(11.5f);
+        apFilterEdit.setSingleLine(true);
+        apFilterEdit.setBackground(UiKit.roundedBg(ctx, UiKit.BG_DARK, UiKit.BORDER_COLOR, 4));
+        int ep = UiKit.dp(ctx, 6);
+        apFilterEdit.setPadding(ep, UiKit.dp(ctx, 4), ep, UiKit.dp(ctx, 4));
+        apFilterEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        apFilterEdit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                filterKeyword = s != null ? s.toString().trim() : "";
+                updateFilterButtonUi();
+                renderApList();
+            }
+        });
+        Button clearBtn = UiKit.chipButton(ctx, "重置", false);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = UiKit.dp(ctx, 6);
+        clearBtn.setLayoutParams(clp);
+        clearBtn.setOnClickListener(v -> {
+            filterKeyword = "";
+            filterSec = 0;
+            filterMinRssi = -120;
+            filterOnlyNoted = false;
+            filterOnlyTracked = false;
+            if (apFilterEdit != null && apFilterEdit.length() > 0) apFilterEdit.setText("");
+            updateFilterChipStates();
+            updateFilterButtonUi();
+            renderApList();
+        });
+        searchRow.addView(apFilterEdit);
+        searchRow.addView(clearBtn);
+        panel.addView(searchRow);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(ctx);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(ctx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, UiKit.dp(ctx, 5), 0, 0);
+
+        String[] secLabels = {"全部加密", "开放", "WPA2", "WPA3"};
+        for (int i = 0; i < secLabels.length; i++) {
+            final int secIdx = i;
+            Button b = UiKit.chipButton(ctx, secLabels[i], i == 0);
+            b.setOnClickListener(v -> {
+                filterSec = secIdx;
+                updateFilterChipStates();
+                updateFilterButtonUi();
+                renderApList();
+            });
+            secFilterBtns[i] = b;
+            chipRow.addView(b);
+        }
+        final int[] rssiVals = {-120, -70, -80};
+        String[] rssiLabels = {"不限信号", "≥-70", "≥-80"};
+        for (int i = 0; i < rssiVals.length; i++) {
+            final int rv = rssiVals[i];
+            Button b = UiKit.chipButton(ctx, rssiLabels[i], i == 0);
+            b.setOnClickListener(v -> {
+                filterMinRssi = rv;
+                updateFilterChipStates();
+                updateFilterButtonUi();
+                renderApList();
+            });
+            rssiFilterBtns[i] = b;
+            chipRow.addView(b);
+        }
+        btnFilterNoted = UiKit.chipButton(ctx, "已备注", false);
+        btnFilterNoted.setOnClickListener(v -> {
+            filterOnlyNoted = !filterOnlyNoted;
+            updateFilterChipStates();
+            updateFilterButtonUi();
+            renderApList();
+        });
+        btnFilterTracked = UiKit.chipButton(ctx, "已跟踪", false);
+        btnFilterTracked.setOnClickListener(v -> {
+            filterOnlyTracked = !filterOnlyTracked;
+            updateFilterChipStates();
+            updateFilterButtonUi();
+            renderApList();
+        });
+        chipRow.addView(btnFilterNoted);
+        chipRow.addView(btnFilterTracked);
+        chipScroll.addView(chipRow);
+        panel.addView(chipScroll);
+        updateFilterChipStates();
+        return panel;
+    }
+
+    private void updateFilterChipStates() {
+        for (int i = 0; i < secFilterBtns.length; i++) {
+            styleToggleBtn(secFilterBtns[i], filterSec == i, UiKit.ACCENT_CYAN);
+        }
+        int[] rssiVals = {-120, -70, -80};
+        for (int i = 0; i < rssiFilterBtns.length; i++) {
+            styleToggleBtn(rssiFilterBtns[i], filterMinRssi == rssiVals[i], UiKit.ACCENT_GREEN);
+        }
+        styleToggleBtn(btnFilterNoted, filterOnlyNoted, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnFilterTracked, filterOnlyTracked, UiKit.ACCENT_CYAN);
+    }
+
+    private void updateFilterButtonUi() {
+        if (btnListFilter == null) return;
+        boolean hasActive = !filterKeyword.isEmpty() || filterSec != 0 || filterMinRssi > -120
+                || filterOnlyNoted || filterOnlyTracked;
+        btnListFilter.setText(hasActive ? "筛选●" : "筛选");
+        styleToggleBtn(btnListFilter, filterPanelVisible || hasActive, UiKit.ACCENT_CYAN);
     }
 
     private TextView tableCell(String txt, float weight, int gravity, int color, float sp, boolean bold) {
@@ -643,6 +838,7 @@ public class WifiPageController {
     public void onDataUpdated(Models.WifiConnectionInfo conn, List<Models.WifiApInfo> aps, boolean isVisible) {
         this.latestConn = conn != null ? conn : new Models.WifiConnectionInfo();
         this.latestAps = aps != null ? aps : new ArrayList<Models.WifiApInfo>();
+        ApLocatorBeep.updateFromList(this.latestAps);
 
         detectRoaming(this.latestConn);
 
@@ -689,11 +885,27 @@ public class WifiPageController {
             case 0:
                 updateScanIntervalButton();
                 renderConnectionInfo();
-                spectrumView.setAps(latestAps);
-                renderChannelRatingSummary();
-                if (showFullChannelRating) renderChannelRating();
-                renderApList();
-                if (apVirtualList != null) apVirtualList.syncViewportAsync();
+                long scanWallMs = ApLiveStore.getLastScanWallMs();
+                int annotVer = ApLiveStore.getAnnotationVersion();
+                String connBssid = (latestConn != null && latestConn.connected && latestConn.bssid != null)
+                        ? latestConn.bssid : "";
+                boolean scanChanged = forceOverviewRefresh
+                        || scanWallMs != lastRenderedScanWallMs
+                        || latestAps.size() != lastRenderedApCount
+                        || !TextUtils.equals(connBssid, lastRenderedConnBssid)
+                        || annotVer != lastRenderedAnnotVer;
+                if (scanChanged) {
+                    forceOverviewRefresh = false;
+                    lastRenderedScanWallMs = scanWallMs;
+                    lastRenderedApCount = latestAps.size();
+                    lastRenderedConnBssid = connBssid;
+                    lastRenderedAnnotVer = annotVer;
+                    spectrumView.setAps(latestAps);
+                    renderChannelRatingSummary();
+                    if (showFullChannelRating) renderChannelRating();
+                    renderApList();
+                    if (apVirtualList != null) apVirtualList.syncViewportAsync();
+                }
                 break;
             case 1:
                 updateHeatmapStatus();
@@ -705,9 +917,43 @@ public class WifiPageController {
     }
 
     private void updateScanIntervalButton() {
-        if (scanIntervalBtn == null) return;
         int sec = ApLiveStore.getScanIntervalSec(ctx);
-        scanIntervalBtn.setText("间隔 " + ApLiveStore.formatScanIntervalShort(sec));
+        if (scanIntervalBtn != null) {
+            String txt = "间隔 " + ApLiveStore.formatScanIntervalShort(sec);
+            if (!txt.equals(lastScanIntervalText)) {
+                lastScanIntervalText = txt;
+                scanIntervalBtn.setText(txt);
+            }
+        }
+        if (throttleBadgeBtn != null) {
+            boolean showThrottle = sec > 0 && sec < 30 && Boolean.TRUE.equals(ApLiveStore.getScanThrottleEnabled());
+            int vis = showThrottle ? View.VISIBLE : View.GONE;
+            if (throttleBadgeBtn.getVisibility() != vis) {
+                throttleBadgeBtn.setVisibility(vis);
+            }
+        }
+    }
+
+    private void showThrottleGuideDialog() {
+        new AlertDialog.Builder(ctx)
+                .setTitle("系统扫描节流已启用")
+                .setMessage("当前系统限制前台应用每 2 分钟最多主动扫描 4 次 Wi-Fi。如需启用 3 秒/5 秒/15 秒高频扫描，可在系统「开发者选项」中关闭「WLAN 扫描限制」。")
+                .setPositiveButton("前往开发者选项", (d, w) -> openDeveloperSettings(ctx))
+                .setNegativeButton("知道了", null)
+                .show();
+    }
+
+    public static void openDeveloperSettings(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (Throwable t) {
+            try {
+                ctx.startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Throwable ignored) {
+                Toast.makeText(ctx, "无法打开系统设置", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private void showScanIntervalDialog() {
@@ -760,7 +1006,11 @@ public class WifiPageController {
                 RFMath.wifiRssiColor(c.rssiDbm));
         connKv.set("信道", c.channel + " · " + c.band + " (" + c.frequencyMHz + "MHz)", 0);
         connKv.set("频宽", c.channelWidthMHz + "MHz", 0);
-        connKv.set("速率 (TX/RX)", c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + "Mbps", UiKit.ACCENT_GREEN);
+        String rateStr = c.txLinkSpeedMbps + " / " + c.rxLinkSpeedMbps + "Mbps";
+        if (c.maxSupportedTxMbps > 0 && c.maxSupportedRxMbps > 0) {
+            rateStr += " (上限 " + c.maxSupportedTxMbps + "/" + c.maxSupportedRxMbps + ")";
+        }
+        connKv.set("速率 (TX/RX)", rateStr, UiKit.ACCENT_GREEN);
         connKv.set("标准", c.standard, 0);
         connKv.set("加密", c.security, 0);
         connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
@@ -770,10 +1020,17 @@ public class WifiPageController {
         int qbssCol = c.channelUtilPct > 75 ? RFMath.COLOR_POOR
                 : (c.channelUtilPct > 50 ? RFMath.COLOR_FAIR : (c.channelUtilPct >= 0 ? RFMath.COLOR_EXCELLENT : UiKit.TEXT_SUB));
         connKv.set("QBSS 负载", qbssStr, qbssCol);
+        WifiIeParser.RoamMarginInfo rm = WifiIeParser.computeRoamMargin(c, latestAps);
+        connKv.set("漫游余量", rm.summary, rm.stickyWarning ? 0xFFF59E0B : (rm.peerCount > 0 ? UiKit.ACCENT_CYAN : UiKit.TEXT_SUB));
         connKv.set("IP", c.ipv4, 0);
         connKv.set("网关", c.gateway, 0);
         connKv.set("DNS", c.dns, 0);
-        connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "同频干扰", "QBSS 负载", "IP", "网关", "DNS");
+        if (c.mldMac != null && !c.mldMac.isEmpty()) {
+            connKv.set("Wi-Fi 7 MLD", c.mldMac + (c.mloLinkId >= 0 ? (" (Link " + c.mloLinkId + ")") : ""), UiKit.ACCENT_CYAN);
+            connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "Wi-Fi 7 MLD", "同频干扰", "QBSS 负载", "漫游余量", "IP", "网关", "DNS");
+        } else {
+            connKv.hideUnused("SSID", "BSSID", "信号", "信道", "频宽", "速率 (TX/RX)", "标准", "加密", "同频干扰", "QBSS 负载", "漫游余量", "IP", "网关", "DNS");
+        }
     }
 
     private int countCoChannelAps(int channel, String band, String excludeBssid) {
@@ -832,6 +1089,7 @@ public class WifiPageController {
     }
 
     private void renderApList() {
+        final int seq = listSeq.incrementAndGet();
         if (latestAps.isEmpty()) {
             apSummaryTv.setText("0");
             apEmptyTv.setVisibility(View.VISIBLE);
@@ -839,27 +1097,49 @@ public class WifiPageController {
             if (apVirtualList != null) apVirtualList.setItems(currentOrderedAps);
             return;
         }
-
-        int c24 = 0, c5 = 0, c6 = 0;
-        List<Models.WifiApInfo> filtered = new ArrayList<>();
-        for (Models.WifiApInfo ap : latestAps) {
-            if ("2.4G".equals(ap.band)) c24++;
-            else if ("5G".equals(ap.band)) c5++;
-            else if ("6G".equals(ap.band)) c6++;
-            boolean is24 = "2.4G".equals(ap.band);
-            boolean is56 = "5G".equals(ap.band) || "6G".equals(ap.band);
-            if ((is24 && listShow24) || (is56 && listShow56)) {
-                filtered.add(ap);
-            }
-        }
-        apSummaryTv.setText(String.format(Locale.US, "%d (2.4:%d 5/6:%d)", filtered.size(), c24, c5 + c6));
-
-        List<Models.WifiApInfo> ordered = sortAps(filtered, apSortMode);
-        currentOrderedAps = ordered;
-        apEmptyTv.setVisibility(ordered.isEmpty() ? View.VISIBLE : View.GONE);
-        if (apVirtualList != null) {
-            apVirtualList.setItems(ordered);
-        }
+        final List<Models.WifiApInfo> snap = new ArrayList<>(latestAps);
+        final int sortM = apSortMode;
+        final boolean s24 = listShow24;
+        final boolean s56 = listShow56;
+        final String kw = filterKeyword;
+        final int sec = filterSec;
+        final int minR = filterMinRssi;
+        final boolean onlyNoted = filterOnlyNoted;
+        final boolean onlyTracked = filterOnlyTracked;
+        final Set<String> trackedSnap = onlyTracked ? new HashSet<>(trackedBssids) : Collections.emptySet();
+        try {
+            bgExecutor.execute(() -> {
+                if (seq != listSeq.get()) return;
+                int c24 = 0, c5 = 0, c6 = 0;
+                for (Models.WifiApInfo ap : snap) {
+                    if ("2.4G".equals(ap.band)) c24++;
+                    else if ("5G".equals(ap.band)) c5++;
+                    else if ("6G".equals(ap.band)) c6++;
+                }
+                List<Models.WifiApInfo> ordered = filterAndSortAps(snap, sortM, s24, s56, kw, sec, minR);
+                if (onlyNoted || onlyTracked) {
+                    List<Models.WifiApInfo> narrowed = new ArrayList<>();
+                    for (Models.WifiApInfo ap : ordered) {
+                        if (onlyNoted && (ap.annotation == null || ap.annotation.isEmpty())) continue;
+                        if (onlyTracked && (ap.bssid == null || !trackedSnap.contains(ap.bssid.toUpperCase(Locale.US)))) continue;
+                        narrowed.add(ap);
+                    }
+                    ordered = narrowed;
+                }
+                final List<Models.WifiApInfo> immutable = Collections.unmodifiableList(ordered);
+                final String summary = String.format(Locale.US, "%d (2.4:%d 5/6:%d)", immutable.size(), c24, c5 + c6);
+                if (seq != listSeq.get()) return;
+                mainHandler.post(() -> {
+                    if (seq != listSeq.get()) return;
+                    apSummaryTv.setText(summary);
+                    currentOrderedAps = immutable;
+                    apEmptyTv.setVisibility(immutable.isEmpty() ? View.VISIBLE : View.GONE);
+                    if (apVirtualList != null) {
+                        apVirtualList.setItems(immutable);
+                    }
+                });
+            });
+        } catch (Throwable ignored) {}
     }
 
     private ApRowHolder createApRowHolder() {
@@ -988,6 +1268,7 @@ public class WifiPageController {
         h.sep.setVisibility(showSep ? View.VISIBLE : View.INVISIBLE);
         int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
         h.row.setBackgroundColor(bg);
+        h.row.setAlpha(ap.stale ? 0.55f : 1.0f);
 
         boolean isTracked = ap.bssid != null && trackedBssids.contains(ap.bssid.toUpperCase(Locale.US));
         h.tSsid.setText((ap.isConnected ? "● " : "") + ap.ssid + (isTracked ? " ★" : ""));
@@ -1147,23 +1428,58 @@ public class WifiPageController {
 
     public static List<Models.WifiApInfo> filterAndSortAps(
             List<Models.WifiApInfo> src, int sortMode, boolean show24, boolean show56) {
+        return filterAndSortAps(src, sortMode, show24, show56, "", 0, -120);
+    }
+
+    public static List<Models.WifiApInfo> filterAndSortAps(
+            List<Models.WifiApInfo> src, int sortMode, boolean show24, boolean show56,
+            String keyword, int secFilter, int minRssiDbm) {
         List<Models.WifiApInfo> filtered = new ArrayList<>();
+        String kw = keyword != null ? keyword.trim().toLowerCase(Locale.US) : "";
         if (src != null) {
             for (Models.WifiApInfo ap : src) {
                 boolean is24 = "2.4G".equals(ap.band);
                 boolean is56 = "5G".equals(ap.band) || "6G".equals(ap.band);
-                if ((is24 && show24) || (is56 && show56)) {
-                    filtered.add(ap);
-                }
+                if (!((is24 && show24) || (is56 && show56))) continue;
+                if (minRssiDbm > -120 && ap.rssiDbm < minRssiDbm) continue;
+                if (secFilter != 0 && !matchesSecurityFilter(ap.security, secFilter)) continue;
+                if (!kw.isEmpty() && !matchesKeyword(ap, kw)) continue;
+                filtered.add(ap);
             }
         }
         return sortAps(filtered, sortMode);
     }
 
+    private static boolean matchesSecurityFilter(String sec, int secFilter) {
+        String s = sec != null ? sec.toUpperCase(Locale.US) : "";
+        if (secFilter == 1) {
+            return s.isEmpty() || s.contains("OPEN") || s.contains("开放") || s.equals("OWE");
+        } else if (secFilter == 2) {
+            return s.contains("WPA2");
+        } else if (secFilter == 3) {
+            return s.contains("WPA3");
+        }
+        return true;
+    }
+
+    private static boolean matchesKeyword(Models.WifiApInfo ap, String kwLower) {
+        if (ap.ssid != null && ap.ssid.toLowerCase(Locale.US).contains(kwLower)) return true;
+        if (ap.bssid != null && ap.bssid.toLowerCase(Locale.US).contains(kwLower)) return true;
+        if (ap.vendor != null && ap.vendor.toLowerCase(Locale.US).contains(kwLower)) return true;
+        if (ap.annotation != null && ap.annotation.toLowerCase(Locale.US).contains(kwLower)) return true;
+        if (ap.apName != null && ap.apName.toLowerCase(Locale.US).contains(kwLower)) return true;
+        return false;
+    }
+
+    private static int compareActiveThenRssi(Models.WifiApInfo a, Models.WifiApInfo b) {
+        if (a.stale != b.stale) return a.stale ? 1 : -1;
+        return Integer.compare(b.rssiDbm, a.rssiDbm);
+    }
+
     private static List<Models.WifiApInfo> sortAps(List<Models.WifiApInfo> filtered, int sortMode) {
         if (sortMode == 0) {
             List<Models.WifiApInfo> ordered = new ArrayList<>(filtered);
-            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+            Collections.sort(ordered, WifiPageController::compareActiveThenRssi);
             return ordered;
         } else if (sortMode == 1) {
             Map<String, List<Models.WifiApInfo>> groups = new LinkedHashMap<>();
@@ -1174,9 +1490,9 @@ public class WifiPageController {
             }
             List<List<Models.WifiApInfo>> groupList = new ArrayList<>(groups.values());
             for (List<Models.WifiApInfo> g : groupList) {
-                Collections.sort(g, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+                Collections.sort(g, WifiPageController::compareActiveThenRssi);
             }
-            Collections.sort(groupList, (g1, g2) -> Integer.compare(g2.get(0).rssiDbm, g1.get(0).rssiDbm));
+            Collections.sort(groupList, (g1, g2) -> compareActiveThenRssi(g1.get(0), g2.get(0)));
             List<Models.WifiApInfo> ordered = new ArrayList<>(filtered.size());
             for (List<Models.WifiApInfo> g : groupList) ordered.addAll(g);
             return ordered;
@@ -1184,16 +1500,17 @@ public class WifiPageController {
             Map<String, Models.WifiApInfo> bestBySsid = new LinkedHashMap<>();
             for (Models.WifiApInfo ap : filtered) {
                 Models.WifiApInfo cur = bestBySsid.get(ap.ssid);
-                if (cur == null || ap.rssiDbm > cur.rssiDbm) bestBySsid.put(ap.ssid, ap);
+                if (cur == null || compareActiveThenRssi(ap, cur) < 0) bestBySsid.put(ap.ssid, ap);
             }
             List<Models.WifiApInfo> ordered = new ArrayList<>(bestBySsid.values());
-            Collections.sort(ordered, (a, b) -> Integer.compare(b.rssiDbm, a.rssiDbm));
+            Collections.sort(ordered, WifiPageController::compareActiveThenRssi);
             return ordered;
         }
     }
 
     private void openDetailedApPage() {
         ApLiveStore.update(latestAps);
+        ApLiveStore.setDetailTableVisible(true);
         Intent intent = new Intent(ctx, ApDetailTableActivity.class);
         intent.putExtra(ApDetailTableActivity.EXTRA_SORT_MODE, apSortMode);
         intent.putExtra(ApDetailTableActivity.EXTRA_SHOW_24, listShow24);
@@ -1242,6 +1559,17 @@ public class WifiPageController {
         box.addView(UiKit.kvRow(ctx, "SSID", ap.ssid, ap.isConnected ? UiKit.ACCENT_GREEN : UiKit.TEXT_PRIMARY));
         box.addView(UiKit.kvRow(ctx, "BSSID", valOrDash(ap.bssid), 0));
         box.addView(UiKit.kvRow(ctx, "厂商", valOrDash(ap.vendor), 0));
+        if (ap.macGroupId > 0) {
+            int sibs = 0;
+            if (allAps != null) {
+                for (Models.WifiApInfo other : allAps) {
+                    if (other.macGroupId == ap.macGroupId) sibs++;
+                }
+            }
+            box.addView(UiKit.kvRow(ctx, "物理 AP 组",
+                    "#" + ap.macGroupId + (sibs > 1 ? (" (同设备 " + sibs + " 个 BSSID)") : ""),
+                    UiKit.ACCENT_CYAN));
+        }
         box.addView(UiKit.kvRow(ctx, "AP 名称", valOrDash(ap.apName), 0));
         box.addView(UiKit.kvRow(ctx, "AP 型号", valOrDash(ap.apModel), 0));
         final LinearLayout noteRow = UiKit.kvRow(ctx, "备注",
@@ -1280,11 +1608,32 @@ public class WifiPageController {
                 String.format(Locale.US, "%ddBm · 约%.1fm", ap.rssiDbm, estDist),
                 RFMath.wifiRssiColor(ap.rssiDbm)));
         box.addView(UiKit.kvRow(ctx, "信号质量", ap.signalPct + "%", RFMath.wifiRssiColor(ap.rssiDbm)));
+        if (ap.detectCount > 0 && ap.minRssiDbm <= ap.maxRssiDbm) {
+            box.addView(UiKit.kvRow(ctx, "信号波动",
+                    String.format(Locale.US, "%d / %d / %d dBm (最小/均/最大)",
+                            ap.minRssiDbm, ap.avgRssiDbm, ap.maxRssiDbm), 0));
+        }
+        if (ap.detectCount > 0) {
+            String cntVal = ap.detectCount + " 次";
+            if (ap.sessionScans > 0) {
+                cntVal = ap.detectPct + "% (" + ap.detectCount + "/" + ap.sessionScans + ")";
+            }
+            if (ap.stale) cntVal += " · 暂未检出";
+            box.addView(UiKit.kvRow(ctx, "检出率", cntVal, ap.stale ? RFMath.COLOR_FAIR : 0));
+        }
+        if (ap.firstSeenMs > 0L && ap.lastSeenMs > 0L) {
+            SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+            box.addView(UiKit.kvRow(ctx, "首次 / 末次",
+                    fmt.format(new Date(ap.firstSeenMs)) + " / " + fmt.format(new Date(ap.lastSeenMs)), 0));
+        }
         box.addView(UiKit.kvRow(ctx, "同频干扰", co + " 个同频 AP", co <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR));
 
         addDetailSectionTitleStatic(ctx, box, "射频参数");
         box.addView(UiKit.kvRow(ctx, "频段", valOrDash(ap.band), 0));
         box.addView(UiKit.kvRow(ctx, "主信道", String.valueOf(ap.channel), 0));
+        if (ap.channelRange != null && !ap.channelRange.isEmpty()) {
+            box.addView(UiKit.kvRow(ctx, "信道范围", ap.channelRange, 0));
+        }
         box.addView(UiKit.kvRow(ctx, "中心信道", ap.centerChannel > 0 ? String.valueOf(ap.centerChannel) : "--", 0));
         box.addView(UiKit.kvRow(ctx, "辅助信道", valOrDash(ap.secondaryChannel), 0));
         int cf = ap.centerFreqMHz > 0 ? ap.centerFreqMHz : ap.frequencyMHz;
@@ -1313,6 +1662,37 @@ public class WifiPageController {
         box.addView(UiKit.kvRow(ctx, "Pairwise Cipher", valOrDash(ap.pairwiseCipher), 0));
         box.addView(UiKit.kvRow(ctx, "AKM Suite", valOrDash(ap.akmSuite), 0));
         box.addView(UiKit.kvRow(ctx, "PMF (802.11w)", valOrDash(ap.pmfStatus), 0));
+        if (ap.mldMac != null && !ap.mldMac.isEmpty()) {
+            String mloVal = ap.mldMac
+                    + (ap.mloLinkId >= 0 ? (" · Link " + ap.mloLinkId) : "")
+                    + (ap.mloAffiliatedCount > 0 ? (" · " + ap.mloAffiliatedCount + "链路") : "");
+            box.addView(UiKit.kvRow(ctx, "Wi-Fi 7 MLO", mloVal, UiKit.ACCENT_CYAN));
+        }
+        if (ap.has80211mc) {
+            box.addView(UiKit.kvRow(ctx, "802.11mc RTT", "支持", UiKit.ACCENT_GREEN));
+        }
+        if (ap.bssColor > 0) {
+            String bcVal = String.valueOf(ap.bssColor) + (ap.bssColorDisabled ? " (禁用)" : (ap.bssColorConflict ? " (同频冲突)" : ""));
+            box.addView(UiKit.kvRow(ctx, "BSS 着色", bcVal, ap.bssColorConflict ? 0xFFEF4444 : UiKit.ACCENT_CYAN));
+        }
+        if (ap.rsnxFlags != null && !ap.rsnxFlags.isEmpty()) {
+            box.addView(UiKit.kvRow(ctx, "RSNXE", ap.rsnxFlags, UiKit.ACCENT_GREEN));
+        }
+        if (ap.puncturedBitmap != 0) {
+            box.addView(UiKit.kvRow(ctx, "Wi-Fi 7 打孔", WifiIeParser.formatPuncturedBitmap(ap.puncturedBitmap), 0xFFF59E0B));
+        }
+        if (ap.spatialReuseInfo != null && !ap.spatialReuseInfo.isEmpty()) {
+            box.addView(UiKit.kvRow(ctx, "空间复用 (SR)", ap.spatialReuseInfo, UiKit.ACCENT_CYAN));
+        }
+        if (ap.wpsLocked) {
+            box.addView(UiKit.kvRow(ctx, "WPS 锁定", "已锁定", UiKit.ACCENT_GREEN));
+        }
+        if (ap.ieCount > 0) {
+            box.addView(UiKit.kvRow(ctx, "IE 统计", ap.ieCount + " 项 / " + ap.ieTotalBytes + " B", UiKit.TEXT_SUB));
+        }
+        if (ap.diagBadges != null && !ap.diagBadges.isEmpty()) {
+            box.addView(UiKit.kvRow(ctx, "诊断提示", ap.diagBadges, 0xFFF59E0B));
+        }
 
         if (ap.capabilities != null && !ap.capabilities.isEmpty()) {
             addDetailSectionTitleStatic(ctx, box, "原始能力集");
@@ -1330,8 +1710,145 @@ public class WifiPageController {
             box.addView(capTv);
         }
 
+        // Action bar: Export Beacon PCAP + Raw IE Inspector toggle
+        LinearLayout actionRow = new LinearLayout(ctx);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setPadding(0, UiKit.dp(ctx, 10), 0, UiKit.dp(ctx, 4));
+        HorizontalScrollView actHsv = new HorizontalScrollView(ctx);
+        actHsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout actInner = new LinearLayout(ctx);
+        actInner.setOrientation(LinearLayout.HORIZONTAL);
+        final Button locBtn = UiKit.chipButton(ctx, ApLocatorBeep.isTargeting(ap.bssid) ? "停止寻源" : "声学寻源", ApLocatorBeep.isTargeting(ap.bssid));
+        locBtn.setOnClickListener(v -> {
+            if (ApLocatorBeep.isTargeting(ap.bssid)) {
+                ApLocatorBeep.stop();
+                locBtn.setText("声学寻源");
+                locBtn.setTextColor(UiKit.TEXT_PRIMARY);
+                locBtn.setBackground(UiKit.roundedBg(ctx, UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+                Toast.makeText(ctx, "已停止声学寻源", Toast.LENGTH_SHORT).show();
+            } else {
+                ApLocatorBeep.start(ap.bssid, ap.ssid, ap.rssiDbm);
+                locBtn.setText("停止寻源");
+                locBtn.setTextColor(UiKit.BG_DARK);
+                locBtn.setBackground(UiKit.roundedBg(ctx, UiKit.ACCENT_CYAN, UiKit.BORDER_COLOR, 6));
+                Toast.makeText(ctx, "已开启声学寻源（越近音越高越密）", Toast.LENGTH_SHORT).show();
+            }
+        });
+        actInner.addView(locBtn);
+
+        Button cmpBtn = UiKit.chipButton(ctx, "对比 AP", false);
+        cmpBtn.setOnClickListener(v -> ApDiffDialog.showPickerAndDiff(ctx, ap, ApLiveStore.getLatest()));
+        actInner.addView(cmpBtn);
+
+        Button copyParamBtn = UiKit.chipButton(ctx, "复制参数", false);
+        copyParamBtn.setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("AP_Report", WifiIeParser.formatApTextReport(ap)));
+                Toast.makeText(ctx, "已复制 AP 参数报告", Toast.LENGTH_SHORT).show();
+            }
+        });
+        actInner.addView(copyParamBtn);
+
+        if (ap.has80211mc) {
+            Button rttBtn = UiKit.chipButton(ctx, "RTT 测距", false);
+            rttBtn.setTextColor(UiKit.ACCENT_GREEN);
+            rttBtn.setOnClickListener(v -> WifiRttDialog.show(ctx, ap));
+            actInner.addView(rttBtn);
+        }
+
+        Button pcapBtn = UiKit.chipButton(ctx, "导出 Beacon (.pcap)", false);
+        pcapBtn.setTextColor(UiKit.ACCENT_CYAN);
+        pcapBtn.setOnClickListener(v -> exportSingleApPcap(ctx, ap));
+        actInner.addView(pcapBtn);
+        actHsv.addView(actInner);
+        actionRow.addView(actHsv);
+
+        final int rawCount = ap.rawIes != null ? ap.rawIes.size() : 0;
+        final LinearLayout rawIeContainer = new LinearLayout(ctx);
+        rawIeContainer.setOrientation(LinearLayout.VERTICAL);
+        rawIeContainer.setVisibility(View.GONE);
+        if (rawCount > 0) {
+            final Button ieToggleBtn = UiKit.chipButton(ctx, "原始 IE (" + rawCount + ") ▸", false);
+            final boolean[] built = {false};
+            ieToggleBtn.setOnClickListener(v -> {
+                boolean show = rawIeContainer.getVisibility() != View.VISIBLE;
+                if (show && !built[0]) {
+                    built[0] = true;
+                    populateRawIeInspector(ctx, rawIeContainer, ap.rawIes);
+                }
+                rawIeContainer.setVisibility(show ? View.VISIBLE : View.GONE);
+                ieToggleBtn.setText("原始 IE (" + rawCount + ") " + (show ? "▾" : "▸"));
+            });
+            actionRow.addView(ieToggleBtn);
+        }
+        box.addView(actionRow);
+        if (rawCount > 0) {
+            box.addView(rawIeContainer);
+        }
+
         sv.addView(box);
         return sv;
+    }
+
+    public static void exportSingleApPcap(Context ctx, Models.WifiApInfo ap) {
+        if (ctx == null || ap == null) return;
+        try {
+            byte[] pcap = PcapExporter.buildBeaconPcap(Collections.singletonList(ap));
+            String safeMac = ap.bssid != null ? ap.bssid.replace(":", "") : "ap";
+            Models.ExportResult res = SnapshotManager.exportBytes(
+                    ctx, "ivvifi_beacon_" + safeMac, "pcap", "application/vnd.tcpdump.pcap", pcap);
+            Toast.makeText(ctx, res.success ? ("已导出: " + res.displayPath) : res.displayPath, Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(ctx, "导出 PCAP 失败", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static void populateRawIeInspector(Context ctx, LinearLayout container, List<Models.RawIeEntry> ies) {
+        final StringBuilder fullHex = new StringBuilder();
+        for (int i = 0; i < ies.size(); i++) {
+            Models.RawIeEntry ie = ies.get(i);
+            int len = ie.payload != null ? ie.payload.length : 0;
+            String idTag = ie.id == 255 ? ("255/" + ie.idExt) : String.valueOf(ie.id);
+            String title = String.format(Locale.US, "[%s] %s (%dB)",
+                    idTag, WifiIeParser.ieName(ie.id, ie.idExt), len);
+            String hex = WifiIeParser.formatHex(ie.payload, 64);
+            fullHex.append(title).append('\n').append(hex).append('\n');
+
+            LinearLayout item = new LinearLayout(ctx);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setBackgroundColor((i % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
+            int ip = UiKit.dp(ctx, 6);
+            item.setPadding(ip, UiKit.dp(ctx, 4), ip, UiKit.dp(ctx, 4));
+            TextView tHdr = new TextView(ctx);
+            tHdr.setText(title);
+            tHdr.setTextColor(UiKit.ACCENT_CYAN);
+            tHdr.setTextSize(10f);
+            tHdr.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            TextView tHex = new TextView(ctx);
+            tHex.setText(hex.isEmpty() ? "(空)" : hex);
+            tHex.setTextColor(UiKit.TEXT_SUB);
+            tHex.setTextSize(9.5f);
+            tHex.setTypeface(Typeface.MONOSPACE);
+            item.addView(tHdr);
+            item.addView(tHex);
+            container.addView(item);
+        }
+        Button copyAllBtn = UiKit.chipButton(ctx, "复制全部 IE Hex", false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiKit.dp(ctx, 6);
+        copyAllBtn.setLayoutParams(lp);
+        copyAllBtn.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("RawIEs", fullHex.toString()));
+                    Toast.makeText(ctx, "已复制全部原始 IE", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable ignored) {}
+        });
+        container.addView(copyAllBtn);
     }
 
     public static void showApDetailDialogStatic(
@@ -1399,5 +1916,29 @@ public class WifiPageController {
             d.setPadding(0, 0, 0, UiKit.dp(ctx, 5));
             roamContainer.addView(d);
         }
+    }
+
+    public static void showWifiExportMenu(Context ctx, List<Models.WifiApInfo> aps) {
+        if (ctx == null || aps == null || aps.isEmpty()) {
+            if (ctx != null) Toast.makeText(ctx, "当前无热点可导出", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] opts = {"导出 CSV 表格 (.csv)", "导出 HTML 诊断报告 (.html)"};
+        new AlertDialog.Builder(ctx)
+                .setTitle("导出当前列表 (" + aps.size() + " AP)")
+                .setItems(opts, (d, which) -> {
+                    byte[] data = (which == 0) ? WifiIeParser.exportTableCsv(aps) : WifiIeParser.exportTableHtml(aps);
+                    String prefix = (which == 0) ? "iVViFi_AP" : "iVViFi_Report";
+                    String ext = (which == 0) ? "csv" : "html";
+                    String mime = (which == 0) ? "text/csv" : "text/html";
+                    Models.ExportResult res = SnapshotManager.exportBytes(ctx, prefix, ext, mime, data);
+                    if (res != null && res.success) {
+                        Toast.makeText(ctx, "已导出: " + res.displayPath, Toast.LENGTH_LONG).show();
+                    } else {
+                        Toast.makeText(ctx, "导出失败", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 }

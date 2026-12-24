@@ -2,6 +2,8 @@ package com.ivvifi.analyzer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
@@ -10,7 +12,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -20,6 +24,7 @@ import android.view.WindowInsets;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -29,6 +34,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -36,6 +42,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Full-screen detailed AP table with orientation control, synchronized pause,
@@ -61,6 +68,12 @@ public class ApDetailTableActivity extends Activity {
     private static final int COL_RSSI = 6;
     private static final int COL_UTIL = 17;
 
+    private static final int COL_MAC_GROUP = 33;
+    private static final int[] MAC_GROUP_COLORS = {
+            0xFF38BDF8, 0xFF4ADE80, 0xFFFBBF24, 0xFFC084FC,
+            0xFFFB7185, 0xFF2DD4BF, 0xFFFB923C, 0xFFA3E635
+    };
+
     private static final String[] COL_KEYS = {
             "ssid", "bssid", "vendor", "ap_name", "ap_model", "note",
             "rssi", "sig_pct",
@@ -68,7 +81,8 @@ public class ApDetailTableActivity extends Activity {
             "streams", "stations", "util", "min_mcs", "max_mcs",
             "supp_rates", "ext_rates", "basic_rates",
             "type_11", "amendments", "wifi_gen", "country", "bss_type",
-            "security", "grp_cipher", "pw_cipher", "akm", "max_pwr"
+            "security", "grp_cipher", "pw_cipher", "akm", "max_pwr",
+            "mac_group", "rssi_range", "detect_cnt", "ch_range", "detect_pct", "bss_color", "ie_stats", "diag_badges"
     };
 
     private static final String[] COL_HEADERS = {
@@ -78,7 +92,8 @@ public class ApDetailTableActivity extends Activity {
             "空间流", "在线终端数", "信道利用率", "最低 MCS 速率", "最高 MCS 速率",
             "支持速率", "扩展支持速率", "基本速率集",
             "802.11 协议", "802.11 修订", "Wi-Fi 世代", "国家/地区", "BSS 类型",
-            "加密方式", "Group Cipher", "Pairwise Cipher", "AKM Suite", "最大发射功率"
+            "加密方式", "Group Cipher", "Pairwise Cipher", "AKM Suite", "最大发射功率",
+            "MAC 组", "信号波动", "检出次数", "信道范围", "检出率", "BSS 着色", "IE 统计", "诊断提示"
     };
 
     private static final int[] COL_WIDTH_DP = {
@@ -88,7 +103,8 @@ public class ApDetailTableActivity extends Activity {
             56, 72, 72, 92, 92,
             126, 118, 108,
             104, 104, 76, 68, 66,
-            94, 92, 112, 114, 84
+            94, 92, 112, 114, 84,
+            62, 96, 64, 72, 60, 70, 86, 128
     };
 
     private static final int[] COL_GRAVITY = {
@@ -98,8 +114,30 @@ public class ApDetailTableActivity extends Activity {
             Gravity.CENTER, Gravity.END, Gravity.END, Gravity.END, Gravity.END,
             Gravity.START, Gravity.START, Gravity.START,
             Gravity.START, Gravity.START, Gravity.CENTER, Gravity.CENTER, Gravity.CENTER,
-            Gravity.START, Gravity.START, Gravity.START, Gravity.START, Gravity.END
+            Gravity.START, Gravity.START, Gravity.START, Gravity.START, Gravity.END,
+            Gravity.CENTER, Gravity.END, Gravity.END, Gravity.CENTER, Gravity.END, Gravity.CENTER, Gravity.END, Gravity.START
     };
+
+    private static final String[][] COL_PRESETS = {
+            {"全部"},
+            {"精简排障", "ssid", "bssid", "vendor", "rssi", "band", "pri_ch", "ch_range", "bw", "wifi_gen", "security", "util", "mac_group", "rssi_range", "detect_pct", "bss_color", "diag_badges"},
+            {"射频规划", "ssid", "bssid", "rssi", "sig_pct", "band", "pri_ch", "ch_range", "ctr_ch", "sec_ch", "ctr_freq", "bw", "gi", "streams", "util", "stations", "max_pwr", "rssi_range", "bss_color", "diag_badges"},
+            {"安全审计", "ssid", "bssid", "vendor", "security", "grp_cipher", "pw_cipher", "akm", "wifi_gen", "amendments", "bss_type", "mac_group", "detect_cnt", "detect_pct", "diag_badges", "note"}
+    };
+
+    private static final String[] DBM_CACHE = new String[121];
+    private static final String[] PCT_CACHE = new String[101];
+    static {
+        for (int i = 0; i <= 120; i++) DBM_CACHE[i] = (-i) + " dBm";
+        for (int i = 0; i <= 100; i++) PCT_CACHE[i] = i + "%";
+    }
+    private static String fastDbm(int rssi) {
+        int idx = -rssi;
+        return (idx >= 0 && idx <= 120) ? DBM_CACHE[idx] : (rssi + " dBm");
+    }
+    private static String fastPct(int pct) {
+        return (pct >= 0 && pct <= 100) ? PCT_CACHE[pct] : (pct + "%");
+    }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
@@ -111,12 +149,26 @@ public class ApDetailTableActivity extends Activity {
     private final Set<Integer> hiddenCols = new HashSet<>();
     private final List<Integer> visibleCols = new ArrayList<>();
     private int orientMode = ORIENT_AUTO;
+    private String selectedBssid = "";
+    private int macFmt = ApLiveStore.MAC_FMT_COLON;
+    private boolean oledBlack = false;
+    private boolean keepSel = true;
+    private LinearLayout rootLayout;
     private int colsVersion = 0;
 
     private int apSortMode = 0;
+    private int colSortIdx = -1;
+    private boolean colSortAsc = false;
     private boolean listShow24 = true;
     private boolean listShow56 = true;
+    private boolean filterPanelVisible = false;
+    private String filterKeyword = "";
+    private int filterSec = 0;
+    private int filterMinRssi = -120;
+    private boolean filterOnlyNoted = false;
+    private Button btnFilterNoted;
     private volatile boolean pollBusy = false;
+    private final AtomicInteger renderSeq = new AtomicInteger(0);
     private long lastDisplayedScanWallMs = 0L;
     private String lastRefreshStr = "--";
 
@@ -131,7 +183,11 @@ public class ApDetailTableActivity extends Activity {
     private TextView metaTv;
     private Button btnPause;
     private Button btnSortRssi, btnSortSsid, btnSortAp;
-    private Button btnList24, btnList56;
+    private Button btnList24, btnList56, btnListFilter;
+    private LinearLayout filterPanel;
+    private EditText filterEdit;
+    private final Button[] secFilterBtns = new Button[4];
+    private final Button[] rssiFilterBtns = new Button[3];
     private LinearLayout headerRow;
     private View headerDivider;
     private FrameLayout bodyFrame;
@@ -145,6 +201,11 @@ public class ApDetailTableActivity extends Activity {
         final View sep;
         final LinearLayout row;
         final TextView[] cells;
+        final String[] lastTexts;
+        final int[] lastColors;
+        int lastBg = 0;
+        float lastAlpha = -1f;
+        int lastSepVis = -1;
         Models.WifiApInfo boundAp;
 
         DetailRowHolder(int colsVersion, LinearLayout wrapper, View sep, LinearLayout row, TextView[] cells) {
@@ -153,6 +214,8 @@ public class ApDetailTableActivity extends Activity {
             this.sep = sep;
             this.row = row;
             this.cells = cells;
+            this.lastTexts = new String[cells.length];
+            this.lastColors = new int[cells.length];
         }
     }
 
@@ -205,6 +268,7 @@ public class ApDetailTableActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        ApLiveStore.setDetailTableVisible(true);
         updatePauseButtonUi();
         mainHandler.removeCallbacks(pollTask);
         mainHandler.post(pollTask);
@@ -213,6 +277,7 @@ public class ApDetailTableActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        ApLiveStore.setDetailTableVisible(false);
         mainHandler.removeCallbacks(pollTask);
     }
 
@@ -241,7 +306,17 @@ public class ApDetailTableActivity extends Activity {
         for (int i = 0; i < COL_KEYS.length; i++) {
             if (seen.add(i)) colOrder.add(i);
         }
-        if (savedHidden != null && !savedHidden.isEmpty()) {
+        if ((savedOrder == null || savedOrder.isEmpty()) && (savedHidden == null || savedHidden.isEmpty())) {
+            Set<Integer> keep = new HashSet<>();
+            String[] preset = COL_PRESETS[1];
+            for (int j = 1; j < preset.length; j++) {
+                int idx = findColIndex(preset[j]);
+                if (idx >= 0) keep.add(idx);
+            }
+            for (int i = 0; i < COL_KEYS.length; i++) {
+                if (!keep.contains(i)) hiddenCols.add(i);
+            }
+        } else if (savedHidden != null && !savedHidden.isEmpty()) {
             for (String k : savedHidden.split(",")) {
                 int idx = findColIndex(k.trim());
                 if (idx >= 0) hiddenCols.add(idx);
@@ -297,9 +372,13 @@ public class ApDetailTableActivity extends Activity {
     }
 
     private View buildContentView() {
+        macFmt = ApLiveStore.getMacFormat(this);
+        oledBlack = ApLiveStore.isOledBlackMode(this);
+        keepSel = ApLiveStore.isKeepSelectedVisible(this);
         final LinearLayout root = new LinearLayout(this);
+        this.rootLayout = root;
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.BG_DARK);
+        root.setBackgroundColor(oledBlack ? 0xFF000000 : UiKit.BG_DARK);
         root.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -356,7 +435,8 @@ public class ApDetailTableActivity extends Activity {
                 triggerBackgroundRefresh();
             } else {
                 updateMetaText(WifiPageController.filterAndSortAps(
-                        latestAps, apSortMode, listShow24, listShow56).size());
+                        latestAps, apSortMode, listShow24, listShow56,
+                        filterKeyword, filterSec, filterMinRssi).size());
             }
         });
         topBar.addView(btnPause);
@@ -373,9 +453,9 @@ public class ApDetailTableActivity extends Activity {
         btnSortRssi = UiKit.chipButton(this, "信号", true);
         btnSortSsid = UiKit.chipButton(this, "SSID", false);
         btnSortAp = UiKit.chipButton(this, "AP", false);
-        btnSortRssi.setOnClickListener(v -> { apSortMode = 0; updateSortButtons(); renderRows(); });
-        btnSortSsid.setOnClickListener(v -> { apSortMode = 1; updateSortButtons(); renderRows(); });
-        btnSortAp.setOnClickListener(v -> { apSortMode = 2; updateSortButtons(); renderRows(); });
+        btnSortRssi.setOnClickListener(v -> { apSortMode = 0; colSortIdx = -1; updateSortButtons(); rebuildHeader(); renderRows(); });
+        btnSortSsid.setOnClickListener(v -> { apSortMode = 1; colSortIdx = -1; updateSortButtons(); rebuildHeader(); renderRows(); });
+        btnSortAp.setOnClickListener(v -> { apSortMode = 2; colSortIdx = -1; updateSortButtons(); rebuildHeader(); renderRows(); });
         ctrlRow.addView(btnSortRssi);
         ctrlRow.addView(btnSortSsid);
         ctrlRow.addView(btnSortAp);
@@ -396,8 +476,28 @@ public class ApDetailTableActivity extends Activity {
         });
         ctrlRow.addView(btnList24);
         ctrlRow.addView(btnList56);
+        btnListFilter = UiKit.chipButton(this, "筛选", false);
+        btnListFilter.setOnClickListener(v -> {
+            filterPanelVisible = !filterPanelVisible;
+            if (filterPanel != null) filterPanel.setVisibility(filterPanelVisible ? View.VISIBLE : View.GONE);
+            updateFilterButtonUi();
+        });
+        ctrlRow.addView(btnListFilter);
+        Button btnSummary = UiKit.chipButton(this, "汇总", false);
+        btnSummary.setOnClickListener(v -> WifiSummaryDialog.show(this, latestAps, this::triggerBackgroundRefresh));
+        ctrlRow.addView(btnSummary);
+        Button btnEvents = UiKit.chipButton(this, "事件", false);
+        btnEvents.setOnClickListener(v -> WifiSummaryDialog.showEventTimeline(this));
+        ctrlRow.addView(btnEvents);
+        Button btnExport = UiKit.chipButton(this, "导出", false);
+        btnExport.setOnClickListener(v -> WifiPageController.showWifiExportMenu(this, latestAps));
+        ctrlRow.addView(btnExport);
+        updateFilterButtonUi();
         ctrlHsv.addView(ctrlRow);
         root.addView(ctrlHsv);
+
+        filterPanel = buildFilterPanel(hp);
+        root.addView(filterPanel);
 
         // Sticky header + vertical ScrollView inside synchronized HorizontalScrollView
         HorizontalScrollView tableHsv = new HorizontalScrollView(this);
@@ -488,10 +588,14 @@ public class ApDetailTableActivity extends Activity {
         headerRow.removeAllViews();
         int cellPadH = UiKit.dp(this, 6);
         int cellPadV = UiKit.dp(this, 7);
-        for (int colIdx : visibleCols) {
+        for (final int colIdx : visibleCols) {
             TextView tv = new TextView(this);
-            tv.setText(COL_HEADERS[colIdx]);
-            tv.setTextColor(UiKit.ACCENT_CYAN);
+            String title = COL_HEADERS[colIdx];
+            if (colIdx == colSortIdx) {
+                title = title + (colSortAsc ? " ▲" : " ▼");
+            }
+            tv.setText(title);
+            tv.setTextColor(colIdx == colSortIdx ? UiKit.ACCENT_GREEN : UiKit.ACCENT_CYAN);
             tv.setTextSize(10f);
             tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             tv.setGravity(COL_GRAVITY[colIdx] | Gravity.CENTER_VERTICAL);
@@ -500,6 +604,17 @@ public class ApDetailTableActivity extends Activity {
             tv.setPadding(cellPadH, cellPadV, cellPadH, cellPadV);
             tv.setLayoutParams(new LinearLayout.LayoutParams(
                     UiKit.dp(this, COL_WIDTH_DP[colIdx]), ViewGroup.LayoutParams.WRAP_CONTENT));
+            tv.setOnClickListener(v -> {
+                if (colSortIdx == colIdx) {
+                    colSortAsc = !colSortAsc;
+                } else {
+                    colSortIdx = colIdx;
+                    colSortAsc = defaultSortAscForColumn(colIdx);
+                }
+                updateSortButtons();
+                rebuildHeader();
+                renderRows();
+            });
             headerRow.addView(tv);
         }
         syncTableWidth(computeVisibleTableWidthPx());
@@ -517,6 +632,10 @@ public class ApDetailTableActivity extends Activity {
         final Set<Integer> draftHidden = new HashSet<>(hiddenCols);
         final int[] draftOrient = {orientMode};
         final int[] draftScanSec = {ApLiveStore.getScanIntervalSec(this)};
+        final int[] draftMacFmt = {macFmt};
+        final boolean[] draftOled = {oledBlack};
+        final boolean[] draftKeepSel = {keepSel};
+        final boolean[] draftLowMem = {ApLiveStore.isLowMemMode(this)};
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -552,6 +671,62 @@ public class ApDetailTableActivity extends Activity {
         refreshOrientBtns.run();
         container.addView(orientRow);
 
+        TextView macTitle = new TextView(this);
+        macTitle.setText("MAC 格式");
+        macTitle.setTextColor(UiKit.ACCENT_CYAN);
+        macTitle.setTextSize(11.5f);
+        macTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        macTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        container.addView(macTitle);
+
+        LinearLayout macRow = new LinearLayout(this);
+        macRow.setOrientation(LinearLayout.HORIZONTAL);
+        macRow.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        final Button bMac0 = UiKit.chipButton(this, "AA:BB", false);
+        final Button bMac1 = UiKit.chipButton(this, "AA-BB", false);
+        final Button bMac2 = UiKit.chipButton(this, "AABB", false);
+        final Runnable refreshMacBtns = () -> {
+            styleToggleBtn(bMac0, draftMacFmt[0] == ApLiveStore.MAC_FMT_COLON, UiKit.ACCENT_CYAN);
+            styleToggleBtn(bMac1, draftMacFmt[0] == ApLiveStore.MAC_FMT_DASH, UiKit.ACCENT_CYAN);
+            styleToggleBtn(bMac2, draftMacFmt[0] == ApLiveStore.MAC_FMT_PLAIN, UiKit.ACCENT_CYAN);
+        };
+        bMac0.setOnClickListener(v -> { draftMacFmt[0] = ApLiveStore.MAC_FMT_COLON; refreshMacBtns.run(); });
+        bMac1.setOnClickListener(v -> { draftMacFmt[0] = ApLiveStore.MAC_FMT_DASH; refreshMacBtns.run(); });
+        bMac2.setOnClickListener(v -> { draftMacFmt[0] = ApLiveStore.MAC_FMT_PLAIN; refreshMacBtns.run(); });
+        refreshMacBtns.run();
+        macRow.addView(bMac0);
+        macRow.addView(bMac1);
+        macRow.addView(bMac2);
+        container.addView(macRow);
+
+        TextView perfTitle = new TextView(this);
+        perfTitle.setText("显示与省电");
+        perfTitle.setTextColor(UiKit.ACCENT_CYAN);
+        perfTitle.setTextSize(11.5f);
+        perfTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        perfTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        container.addView(perfTitle);
+
+        LinearLayout perfRow = new LinearLayout(this);
+        perfRow.setOrientation(LinearLayout.HORIZONTAL);
+        perfRow.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        final Button bOled = UiKit.chipButton(this, "纯黑底色", false);
+        final Button bKeep = UiKit.chipButton(this, "锁定选中行", false);
+        final Button bLowM = UiKit.chipButton(this, "低内存模式", false);
+        final Runnable refreshPerfBtns = () -> {
+            styleToggleBtn(bOled, draftOled[0], UiKit.ACCENT_CYAN);
+            styleToggleBtn(bKeep, draftKeepSel[0], UiKit.ACCENT_CYAN);
+            styleToggleBtn(bLowM, draftLowMem[0], UiKit.ACCENT_GREEN);
+        };
+        bOled.setOnClickListener(v -> { draftOled[0] = !draftOled[0]; refreshPerfBtns.run(); });
+        bKeep.setOnClickListener(v -> { draftKeepSel[0] = !draftKeepSel[0]; refreshPerfBtns.run(); });
+        bLowM.setOnClickListener(v -> { draftLowMem[0] = !draftLowMem[0]; refreshPerfBtns.run(); });
+        refreshPerfBtns.run();
+        perfRow.addView(bOled);
+        perfRow.addView(bKeep);
+        perfRow.addView(bLowM);
+        container.addView(perfRow);
+
         TextView scanTitle = new TextView(this);
         scanTitle.setText("扫描间隔");
         scanTitle.setTextColor(UiKit.ACCENT_CYAN);
@@ -583,6 +758,16 @@ public class ApDetailTableActivity extends Activity {
         scanHsv.addView(scanRow);
         container.addView(scanHsv);
 
+        if (Boolean.TRUE.equals(ApLiveStore.getScanThrottleEnabled())) {
+            TextView throttleNote = new TextView(this);
+            throttleNote.setText("系统已启用扫描节流，点击前往开发者选项关闭");
+            throttleNote.setTextColor(RFMath.COLOR_FAIR);
+            throttleNote.setTextSize(10.5f);
+            throttleNote.setPadding(0, 0, 0, UiKit.dp(this, 8));
+            throttleNote.setOnClickListener(v -> WifiPageController.openDeveloperSettings(ApDetailTableActivity.this));
+            container.addView(throttleNote);
+        }
+
         TextView colTitle = new TextView(this);
         colTitle.setText("显示列");
         colTitle.setTextColor(UiKit.ACCENT_CYAN);
@@ -591,18 +776,41 @@ public class ApDetailTableActivity extends Activity {
         colTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
         container.addView(colTitle);
 
+        HorizontalScrollView presetHsv = new HorizontalScrollView(this);
+        presetHsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        presetRow.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        presetHsv.addView(presetRow);
+        container.addView(presetHsv);
+
         final ScrollView sv = new ScrollView(this);
         sv.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 320)));
+                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 290)));
         final LinearLayout listBox = new LinearLayout(this);
         listBox.setOrientation(LinearLayout.VERTICAL);
         sv.addView(listBox);
         container.addView(sv);
 
         final DragReorderController dragCtrl = new DragReorderController(this, sv, listBox, draftOrder);
-        for (int pos = 0; pos < draftOrder.size(); pos++) {
-            listBox.addView(buildDraggableColRow(draftOrder.get(pos), pos, draftOrder, draftHidden, dragCtrl));
+        final Runnable rebuildColList = () -> {
+            listBox.removeAllViews();
+            for (int pos = 0; pos < draftOrder.size(); pos++) {
+                listBox.addView(buildDraggableColRow(draftOrder.get(pos), pos, draftOrder, draftHidden, dragCtrl));
+            }
+        };
+        for (int pi = 0; pi < COL_PRESETS.length; pi++) {
+            final String[] preset = COL_PRESETS[pi];
+            Button pb = UiKit.chipButton(this, preset[0], false);
+            pb.setTextColor(UiKit.ACCENT_CYAN);
+            pb.setOnClickListener(v -> {
+                applyPresetToDraft(preset, draftOrder, draftHidden);
+                rebuildColList.run();
+                sv.scrollTo(0, 0);
+            });
+            presetRow.addView(pb);
         }
+        rebuildColList.run();
 
         new AlertDialog.Builder(this)
                 .setTitle("设置")
@@ -624,7 +832,16 @@ public class ApDetailTableActivity extends Activity {
                 .setPositiveButton("确定", (d, w) -> {
                     int prevSec = ApLiveStore.getScanIntervalSec(this);
                     orientMode = draftOrient[0];
+                    macFmt = draftMacFmt[0];
+                    oledBlack = draftOled[0];
+                    keepSel = draftKeepSel[0];
                     ApLiveStore.setScanIntervalSec(this, draftScanSec[0]);
+                    ApLiveStore.setMacFormat(this, macFmt);
+                    ApLiveStore.setOledBlackMode(this, oledBlack);
+                    ApLiveStore.setKeepSelectedVisible(this, keepSel);
+                    ApLiveStore.setLowMemMode(this, draftLowMem[0]);
+                    if (rootLayout != null) rootLayout.setBackgroundColor(oledBlack ? 0xFF000000 : UiKit.BG_DARK);
+                    colsVersion++;
                     colOrder.clear();
                     colOrder.addAll(draftOrder);
                     hiddenCols.clear();
@@ -844,9 +1061,9 @@ public class ApDetailTableActivity extends Activity {
     }
 
     private void updateSortButtons() {
-        styleToggleBtn(btnSortRssi, apSortMode == 0, UiKit.ACCENT_CYAN);
-        styleToggleBtn(btnSortSsid, apSortMode == 1, UiKit.ACCENT_CYAN);
-        styleToggleBtn(btnSortAp, apSortMode == 2, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSortRssi, colSortIdx < 0 && apSortMode == 0, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSortSsid, colSortIdx < 0 && apSortMode == 1, UiKit.ACCENT_CYAN);
+        styleToggleBtn(btnSortAp, colSortIdx < 0 && apSortMode == 2, UiKit.ACCENT_CYAN);
     }
 
     private void updateBandButtons() {
@@ -898,23 +1115,57 @@ public class ApDetailTableActivity extends Activity {
     }
 
     private void renderRows() {
-        List<Models.WifiApInfo> list = WifiPageController.filterAndSortAps(
-                latestAps, apSortMode, listShow24, listShow56);
-        lastRenderedScanWallMs = ApLiveStore.getLastScanWallMs();
-        lastRenderedSortMode = apSortMode;
-        lastRenderedShow24 = listShow24;
-        lastRenderedShow56 = listShow56;
-        lastRenderedAnnotVer = ApLiveStore.getAnnotationVersion();
-        lastRenderedColsVer = colsVersion;
-        lastRenderedCount = latestAps.size();
-
-        updateMetaText(list.size());
-        if (emptyTv != null) {
-            emptyTv.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
-        }
-        if (tableAdapter != null) {
-            tableAdapter.setItems(list);
-        }
+        final int seq = renderSeq.incrementAndGet();
+        final List<Models.WifiApInfo> snap = new ArrayList<>(latestAps);
+        final int sortM = apSortMode;
+        final boolean s24 = listShow24;
+        final boolean s56 = listShow56;
+        final String kw = filterKeyword;
+        final int sec = filterSec;
+        final int minR = filterMinRssi;
+        final boolean onlyNoted = filterOnlyNoted;
+        final int cSort = colSortIdx;
+        final boolean cAsc = colSortAsc;
+        final long scanMs = ApLiveStore.getLastScanWallMs();
+        final int annotVer = ApLiveStore.getAnnotationVersion();
+        final int cVer = colsVersion;
+        final int rawCnt = snap.size();
+        try {
+            bgExecutor.execute(() -> {
+                if (seq != renderSeq.get()) return;
+                List<Models.WifiApInfo> list = WifiPageController.filterAndSortAps(
+                        snap, sortM, s24, s56, kw, sec, minR);
+                if (onlyNoted) {
+                    List<Models.WifiApInfo> noted = new ArrayList<>();
+                    for (Models.WifiApInfo ap : list) {
+                        if (ap.annotation != null && !ap.annotation.isEmpty()) noted.add(ap);
+                    }
+                    list = noted;
+                }
+                if (cSort >= 0) {
+                    sortByColumn(list, cSort, cAsc);
+                }
+                final List<Models.WifiApInfo> immutable = Collections.unmodifiableList(list);
+                if (seq != renderSeq.get()) return;
+                mainHandler.post(() -> {
+                    if (seq != renderSeq.get() || isFinishing() || isDestroyed()) return;
+                    lastRenderedScanWallMs = scanMs;
+                    lastRenderedSortMode = sortM;
+                    lastRenderedShow24 = s24;
+                    lastRenderedShow56 = s56;
+                    lastRenderedAnnotVer = annotVer;
+                    lastRenderedColsVer = cVer;
+                    lastRenderedCount = rawCnt;
+                    updateMetaText(immutable.size());
+                    if (emptyTv != null) {
+                        emptyTv.setVisibility(immutable.isEmpty() ? View.VISIBLE : View.GONE);
+                    }
+                    if (tableAdapter != null) {
+                        tableAdapter.setItems(immutable);
+                    }
+                });
+            });
+        } catch (Throwable ignored) {}
     }
 
     private final class ApTableAdapter extends BaseAdapter {
@@ -923,6 +1174,18 @@ public class ApDetailTableActivity extends Activity {
         void setItems(List<Models.WifiApInfo> next) {
             this.items = next != null ? next : new ArrayList<>();
             notifyDataSetChanged();
+            if (keepSel && !selectedBssid.isEmpty() && listView != null && !this.items.isEmpty()) {
+                for (int i = 0; i < this.items.size(); i++) {
+                    if (selectedBssid.equalsIgnoreCase(this.items.get(i).bssid)) {
+                        int first = listView.getFirstVisiblePosition();
+                        int last = listView.getLastVisiblePosition();
+                        if (last >= first && (i < first || i > last)) {
+                            listView.setSelection(i);
+                        }
+                        break;
+                    }
+                }
+            }
         }
 
         @Override
@@ -955,7 +1218,7 @@ public class ApDetailTableActivity extends Activity {
                 convertView.setTag(h);
             }
             Models.WifiApInfo ap = items.get(position);
-            boolean showSep = (apSortMode == 1 && position > 0
+            boolean showSep = (colSortIdx < 0 && apSortMode == 1 && position > 0
                     && !TextUtils.equals(items.get(position - 1).ssid, ap.ssid));
             bindRowHolder(h, ap, position, showSep);
             return convertView;
@@ -998,45 +1261,86 @@ public class ApDetailTableActivity extends Activity {
         final DetailRowHolder h = new DetailRowHolder(colsVersion, wrapper, sep, row, cells);
         row.setOnClickListener(v -> {
             if (h.boundAp != null) {
+                selectedBssid = orEmpty(h.boundAp.bssid);
                 WifiPageController.showApDetailDialogStatic(
                         ApDetailTableActivity.this, h.boundAp, latestAps, () -> renderRows());
             }
+        });
+        row.setOnLongClickListener(v -> {
+            if (h.boundAp != null) {
+                showRowQuickActions(h.boundAp);
+                return true;
+            }
+            return false;
         });
         return h;
     }
 
     private void bindRowHolder(DetailRowHolder h, Models.WifiApInfo ap, int idx, boolean showSep) {
         h.boundAp = ap;
-        h.sep.setVisibility(showSep ? View.VISIBLE : View.GONE);
-        int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
-        h.row.setBackgroundColor(bg);
+        int sepVis = showSep ? View.VISIBLE : View.GONE;
+        if (h.lastSepVis != sepVis) {
+            h.sep.setVisibility(sepVis);
+            h.lastSepVis = sepVis;
+        }
+        boolean isSel = !selectedBssid.isEmpty() && selectedBssid.equalsIgnoreCase(ap.bssid);
+        int evenBg = oledBlack ? 0xFF000000 : 0xFF162033;
+        int oddBg = oledBlack ? 0xFF0A0F1A : 0xFF1B273C;
+        int bg = ap.isConnected ? 0xFF132A2E : (isSel ? 0xFF1A2E44 : ((idx % 2 == 0) ? evenBg : oddBg));
+        if (h.lastBg != bg) {
+            h.row.setBackgroundColor(bg);
+            h.lastBg = bg;
+        }
+        float alpha = ap.stale ? 0.55f : 1.0f;
+        if (h.lastAlpha != alpha) {
+            h.row.setAlpha(alpha);
+            h.lastAlpha = alpha;
+        }
 
-        for (int i = 0; i < visibleCols.size(); i++) {
+        long nowMs = System.currentTimeMillis();
+        int n = Math.min(visibleCols.size(), h.cells.length);
+        for (int i = 0; i < n; i++) {
             int colIdx = visibleCols.get(i);
             String val = cellValue(ap, colIdx);
             TextView tv = h.cells[i];
-            if (!TextUtils.equals(tv.getText(), val)) {
+            if (!TextUtils.equals(h.lastTexts[i], val)) {
                 tv.setText(val);
+                h.lastTexts[i] = val;
             }
             int color = UiKit.TEXT_PRIMARY;
-            if (colIdx == COL_SSID && ap.isConnected) {
-                color = UiKit.ACCENT_GREEN;
+            if (colIdx == COL_SSID) {
+                if (ap.isConnected) {
+                    color = UiKit.ACCENT_GREEN;
+                } else {
+                    long ageMs = ap.lastSeenMs > 0L ? (nowMs - ap.lastSeenMs) : 0L;
+                    if (ap.stale || ageMs > 60_000L) color = 0xFFF87171;
+                    else if (ageMs > 10_000L) color = 0xFFFBBF24;
+                }
             } else if (colIdx == COL_RSSI) {
                 color = RFMath.wifiRssiColor(ap.rssiDbm);
+            } else if (colIdx == 38 && ap.bssColorConflict) {
+                color = 0xFFEF4444;
+            } else if (colIdx == 40 && ap.diagBadges != null && !ap.diagBadges.isEmpty()) {
+                color = 0xFFF59E0B;
             } else if (colIdx == COL_UTIL && ap.channelUtilPct >= 0) {
                 color = ap.channelUtilPct > 75 ? RFMath.COLOR_POOR
                         : (ap.channelUtilPct > 50 ? RFMath.COLOR_FAIR : UiKit.TEXT_PRIMARY);
+            } else if (colIdx == COL_MAC_GROUP && ap.macGroupId > 0) {
+                color = MAC_GROUP_COLORS[(ap.macGroupId - 1) % MAC_GROUP_COLORS.length];
             } else if ("--".equals(val)) {
                 color = UiKit.TEXT_SUB;
             }
-            tv.setTextColor(color);
+            if (h.lastColors[i] != color) {
+                tv.setTextColor(color);
+                h.lastColors[i] = color;
+            }
         }
     }
 
     private String cellValue(Models.WifiApInfo ap, int colIdx) {
         switch (colIdx) {
             case 0: return (ap.isConnected ? "● " : "") + ap.ssid;
-            case 1: return orDash(ap.bssid);
+            case 1: return ApLiveStore.formatMac(ap.bssid, macFmt);
             case 2: return orDash(ap.vendor);
             case 3: return orDash(ap.apName);
             case 4: return orDash(ap.apModel);
@@ -1044,7 +1348,7 @@ public class ApDetailTableActivity extends Activity {
                 ap.annotation = ApAnnotationStore.get(this, ap.bssid);
                 return orDash(ap.annotation);
             case 6: return ap.rssiDbm + "dBm";
-            case 7: return ap.signalPct + "%";
+            case 7: return fastPct(ap.signalPct);
             case 8: return orDash(ap.band);
             case 9: return String.valueOf(ap.channel);
             case 10: return ap.centerChannel > 0 ? String.valueOf(ap.centerChannel) : "--";
@@ -1070,8 +1374,275 @@ public class ApDetailTableActivity extends Activity {
             case 30: return orDash(ap.pairwiseCipher);
             case 31: return orDash(ap.akmSuite);
             case 32: return ap.maxPowerDbm != Integer.MIN_VALUE ? (ap.maxPowerDbm + "dBm") : "--";
+            case 33: return ap.macGroupId > 0 ? ("#" + ap.macGroupId) : "--";
+            case 34:
+                return (ap.detectCount > 0 && ap.minRssiDbm <= ap.maxRssiDbm)
+                        ? (ap.minRssiDbm + "/" + ap.avgRssiDbm + "/" + ap.maxRssiDbm) : "--";
+            case 35: return ap.detectCount > 0 ? String.valueOf(ap.detectCount) : "--";
+            case 36: return orDash(ap.channelRange);
+            case 37: return ap.sessionScans > 0 ? fastPct(ap.detectPct) : "--";
+            case 38: return ap.bssColor > 0 ? (ap.bssColor + (ap.bssColorDisabled ? " 禁" : (ap.bssColorConflict ? " 冲" : ""))) : "--";
+            case 39: return ap.ieCount > 0 ? (ap.ieCount + " / " + ap.ieTotalBytes + "B") : "--";
+            case 40: return orDash(ap.diagBadges);
             default: return "--";
         }
+    }
+
+    private LinearLayout buildFilterPanel(int hp) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(UiKit.BG_ELEVATED);
+        panel.setPadding(hp, UiKit.dp(this, 6), hp, UiKit.dp(this, 6));
+        panel.setVisibility(View.GONE);
+
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        filterEdit = new EditText(this);
+        filterEdit.setHint("搜索 SSID / BSSID / 厂商 / 备注");
+        filterEdit.setHintTextColor(UiKit.TEXT_SUB);
+        filterEdit.setTextColor(UiKit.TEXT_PRIMARY);
+        filterEdit.setTextSize(11.5f);
+        filterEdit.setSingleLine(true);
+        filterEdit.setBackground(UiKit.roundedBg(this, UiKit.BG_DARK, UiKit.BORDER_COLOR, 4));
+        int ep = UiKit.dp(this, 6);
+        filterEdit.setPadding(ep, UiKit.dp(this, 4), ep, UiKit.dp(this, 4));
+        filterEdit.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        filterEdit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                filterKeyword = s != null ? s.toString().trim() : "";
+                updateFilterButtonUi();
+                renderRows();
+            }
+        });
+        Button clearBtn = UiKit.chipButton(this, "重置", false);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = UiKit.dp(this, 6);
+        clearBtn.setLayoutParams(clp);
+        clearBtn.setOnClickListener(v -> {
+            filterKeyword = "";
+            filterSec = 0;
+            filterMinRssi = -120;
+            filterOnlyNoted = false;
+            if (filterEdit != null && filterEdit.length() > 0) filterEdit.setText("");
+            updateFilterChipStates();
+            updateFilterButtonUi();
+            renderRows();
+        });
+        searchRow.addView(filterEdit);
+        searchRow.addView(clearBtn);
+        panel.addView(searchRow);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, UiKit.dp(this, 5), 0, 0);
+
+        String[] secLabels = {"全部加密", "开放", "WPA2", "WPA3"};
+        for (int i = 0; i < secLabels.length; i++) {
+            final int secIdx = i;
+            Button b = UiKit.chipButton(this, secLabels[i], i == 0);
+            b.setOnClickListener(v -> {
+                filterSec = secIdx;
+                updateFilterChipStates();
+                updateFilterButtonUi();
+                renderRows();
+            });
+            secFilterBtns[i] = b;
+            chipRow.addView(b);
+        }
+        final int[] rssiVals = {-120, -70, -80};
+        String[] rssiLabels = {"不限信号", "≥-70", "≥-80"};
+        for (int i = 0; i < rssiVals.length; i++) {
+            final int rv = rssiVals[i];
+            Button b = UiKit.chipButton(this, rssiLabels[i], i == 0);
+            b.setOnClickListener(v -> {
+                filterMinRssi = rv;
+                updateFilterChipStates();
+                updateFilterButtonUi();
+                renderRows();
+            });
+            rssiFilterBtns[i] = b;
+            chipRow.addView(b);
+        }
+        btnFilterNoted = UiKit.chipButton(this, "已备注", false);
+        btnFilterNoted.setOnClickListener(v -> {
+            filterOnlyNoted = !filterOnlyNoted;
+            updateFilterChipStates();
+            updateFilterButtonUi();
+            renderRows();
+        });
+        chipRow.addView(btnFilterNoted);
+        chipScroll.addView(chipRow);
+        panel.addView(chipScroll);
+        updateFilterChipStates();
+        return panel;
+    }
+
+    private void updateFilterChipStates() {
+        for (int i = 0; i < secFilterBtns.length; i++) {
+            styleToggleBtn(secFilterBtns[i], filterSec == i, UiKit.ACCENT_CYAN);
+        }
+        int[] rssiVals = {-120, -70, -80};
+        for (int i = 0; i < rssiFilterBtns.length; i++) {
+            styleToggleBtn(rssiFilterBtns[i], filterMinRssi == rssiVals[i], UiKit.ACCENT_GREEN);
+        }
+        styleToggleBtn(btnFilterNoted, filterOnlyNoted, UiKit.ACCENT_CYAN);
+    }
+
+    private void updateFilterButtonUi() {
+        if (btnListFilter == null) return;
+        boolean hasActive = !filterKeyword.isEmpty() || filterSec != 0 || filterMinRssi > -120 || filterOnlyNoted;
+        btnListFilter.setText(hasActive ? "筛选●" : "筛选");
+        styleToggleBtn(btnListFilter, filterPanelVisible || hasActive, UiKit.ACCENT_CYAN);
+    }
+
+    private static void applyPresetToDraft(String[] preset, List<Integer> draftOrder, Set<Integer> draftHidden) {
+        draftOrder.clear();
+        draftHidden.clear();
+        if (preset.length <= 1) {
+            for (int i = 0; i < COL_KEYS.length; i++) draftOrder.add(i);
+            return;
+        }
+        Set<Integer> picked = new HashSet<>();
+        for (int i = 1; i < preset.length; i++) {
+            int idx = findColIndex(preset[i]);
+            if (idx >= 0 && picked.add(idx)) draftOrder.add(idx);
+        }
+        for (int i = 0; i < COL_KEYS.length; i++) {
+            if (!picked.contains(i)) {
+                draftOrder.add(i);
+                draftHidden.add(i);
+            }
+        }
+    }
+
+    private static boolean defaultSortAscForColumn(int colIdx) {
+        switch (colIdx) {
+            case 6: case 7: case 12: case 13: case 15: case 16:
+            case 17: case 18: case 19: case 32: case 34: case 35: case 37:
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    private void sortByColumn(List<Models.WifiApInfo> list, final int colIdx, final boolean asc) {
+        Collections.sort(list, (a, b) -> {
+            int cmp = compareByColumn(a, b, colIdx);
+            if (cmp != 0) return asc ? cmp : -cmp;
+            int tie = Integer.compare(b.rssiDbm, a.rssiDbm);
+            if (tie != 0) return tie;
+            return orEmpty(a.bssid).compareToIgnoreCase(orEmpty(b.bssid));
+        });
+    }
+
+    private int compareByColumn(Models.WifiApInfo a, Models.WifiApInfo b, int colIdx) {
+        switch (colIdx) {
+            case 6: return Integer.compare(a.rssiDbm, b.rssiDbm);
+            case 7: return Integer.compare(a.signalPct, b.signalPct);
+            case 9: return Integer.compare(a.channel, b.channel);
+            case 10: return Integer.compare(a.centerChannel, b.centerChannel);
+            case 12: return Integer.compare(a.centerFreqMHz > 0 ? a.centerFreqMHz : a.frequencyMHz,
+                    b.centerFreqMHz > 0 ? b.centerFreqMHz : b.frequencyMHz);
+            case 13: return Integer.compare(a.channelWidthMHz, b.channelWidthMHz);
+            case 15: return Integer.compare(a.spatialStreams, b.spatialStreams);
+            case 16: return Integer.compare(a.stationCount, b.stationCount);
+            case 17: return Integer.compare(a.channelUtilPct, b.channelUtilPct);
+            case 18: return Double.compare(a.minMcsRateMbps, b.minMcsRateMbps);
+            case 19: return Double.compare(a.maxMcsRateMbps, b.maxMcsRateMbps);
+            case 32: return Integer.compare(a.maxPowerDbm, b.maxPowerDbm);
+            case 33: return Integer.compare(a.macGroupId, b.macGroupId);
+            case 34: return Integer.compare(a.avgRssiDbm, b.avgRssiDbm);
+            case 35: return Integer.compare(a.detectCount, b.detectCount);
+            case 37: return Integer.compare(a.detectPct, b.detectPct);
+            case 38: return Integer.compare(a.bssColor, b.bssColor);
+            case 39: return Integer.compare(a.ieCount, b.ieCount);
+            case 40: return orEmpty(a.diagBadges).compareToIgnoreCase(orEmpty(b.diagBadges));
+            default: {
+                String sa = cellValue(a, colIdx);
+                String sb = cellValue(b, colIdx);
+                return sa.compareToIgnoreCase(sb);
+            }
+        }
+    }
+
+    private void showRowQuickActions(final Models.WifiApInfo ap) {
+        selectedBssid = orEmpty(ap.bssid);
+        String fmtMac = ApLiveStore.formatMac(ap.bssid, macFmt);
+        boolean locating = ApLocatorBeep.isTargeting(ap.bssid);
+        String[] items = {
+                "复制 BSSID (" + fmtMac + ")",
+                "复制指定列值",
+                "复制完整参数报告",
+                locating ? "停止声学寻源" : "声学寻源 (盖革提示音)",
+                "与另一 AP 对比",
+                "查看详情 / 备注",
+                "导出 Beacon (.pcap)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(ap.ssid + " (" + fmtMac + ")")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        copyText("BSSID", fmtMac, "已复制 BSSID: " + fmtMac);
+                    } else if (which == 1) {
+                        showSingleCellCopyPicker(ap);
+                    } else if (which == 2) {
+                        copyText("AP_Report", WifiIeParser.formatApTextReport(ap), "已复制 AP 参数报告");
+                    } else if (which == 3) {
+                        if (locating) {
+                            ApLocatorBeep.stop();
+                            Toast.makeText(this, "已停止声学寻源", Toast.LENGTH_SHORT).show();
+                        } else {
+                            ApLocatorBeep.start(ap.bssid, ap.ssid, ap.rssiDbm);
+                            Toast.makeText(this, "已开启声学寻源（越近音越高越密）", Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (which == 4) {
+                        ApDiffDialog.showPickerAndDiff(this, ap, latestAps);
+                    } else if (which == 5) {
+                        WifiPageController.showApDetailDialogStatic(
+                                ApDetailTableActivity.this, ap, latestAps, () -> renderRows());
+                    } else if (which == 6) {
+                        WifiPageController.exportSingleApPcap(ApDetailTableActivity.this, ap);
+                    }
+                })
+                .show();
+    }
+
+    private void showSingleCellCopyPicker(final Models.WifiApInfo ap) {
+        if (visibleCols.isEmpty()) return;
+        final String[] labels = new String[visibleCols.size()];
+        final String[] values = new String[visibleCols.size()];
+        for (int i = 0; i < visibleCols.size(); i++) {
+            int colIdx = visibleCols.get(i);
+            String val = cellValue(ap, colIdx);
+            values[i] = val;
+            labels[i] = COL_HEADERS[colIdx] + ": " + val;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择要复制的列")
+                .setItems(labels, (d, which) -> copyText(COL_HEADERS[visibleCols.get(which)],
+                        values[which], "已复制: " + values[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void copyText(String label, String text, String toastMsg) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText(label, text));
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String orEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     private static String orDash(String s) {

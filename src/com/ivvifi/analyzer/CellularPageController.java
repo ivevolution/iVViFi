@@ -50,6 +50,12 @@ public class CellularPageController {
     private TextView neighborEmptyTv;
     private UiKit.VirtualListHelper<Models.CellData, NeighborRowHolder> neighborVirtualList;
     private int currentServingArfcn = -1;
+    private long lastNeighborTs = -1L;
+    private int lastNeighborCount = -1;
+    private int lastNeighborServingArfcn = Integer.MIN_VALUE;
+    private int lastNeighborServingRsrp = Integer.MIN_VALUE;
+    private final SimpleDateFormat handoffTimeFmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+    private final Date handoffTmpDate = new Date();
 
     private static final class NeighborRowHolder {
         final LinearLayout row;
@@ -358,7 +364,8 @@ public class CellularPageController {
         String key = c.rat + " " + c.band + " PCI:" + c.pci + " CID:" + c.cellId;
         if (!lastCellKey.isEmpty() && !lastCellKey.equals(key)) {
             Models.CellEvent ev = new Models.CellEvent();
-            ev.timeStr = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+            handoffTmpDate.setTime(System.currentTimeMillis());
+            ev.timeStr = handoffTimeFmt.format(handoffTmpDate);
             ev.type = "切换";
             ev.detail = lastCellKey + "\n-> " + key;
             ev.gpsCoords = host != null ? host.getCurrentGpsShort() : "";
@@ -478,11 +485,26 @@ public class CellularPageController {
 
     private void renderNeighbors() {
         Models.CellularSummary s = latestSummary;
+        int srvArfcn = s.servingCell != null ? s.servingCell.arfcn : -1;
+        int srvRsrp = s.servingCell != null ? s.servingCell.rsrp : Integer.MIN_VALUE;
+        int nCnt = s.neighborCells.size();
+        if (s.dataTimestampMs > 0L
+                && s.dataTimestampMs == lastNeighborTs
+                && nCnt == lastNeighborCount
+                && srvArfcn == lastNeighborServingArfcn
+                && srvRsrp == lastNeighborServingRsrp) {
+            return;
+        }
+        lastNeighborTs = s.dataTimestampMs;
+        lastNeighborCount = nCnt;
+        lastNeighborServingArfcn = srvArfcn;
+        lastNeighborServingRsrp = srvRsrp;
+
         cellBarView.update(s.servingCell, s.nrScgCell, s.neighborCells);
 
-        currentServingArfcn = s.servingCell != null ? s.servingCell.arfcn : -1;
-        neighborHeaderTv.setText("邻区 " + s.neighborCells.size() + " 个");
-        neighborEmptyTv.setVisibility(s.neighborCells.isEmpty() ? View.VISIBLE : View.GONE);
+        currentServingArfcn = srvArfcn;
+        neighborHeaderTv.setText("邻区 " + nCnt + " 个");
+        neighborEmptyTv.setVisibility(nCnt == 0 ? View.VISIBLE : View.GONE);
         if (neighborVirtualList != null) {
             neighborVirtualList.setItems(s.neighborCells);
             neighborVirtualList.syncViewportAsync();

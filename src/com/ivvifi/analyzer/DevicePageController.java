@@ -36,6 +36,7 @@ public class DevicePageController implements SensorEventListener {
     private TextView diagLogTv;
 
     private Models.DeviceSnapshot latestSnap = new Models.DeviceSnapshot();
+    private boolean tabActive = false;
     private boolean sensorsRegistered = false;
     private final float[] lastAccel = new float[3];
     private final float[] lastMag = new float[3];
@@ -53,8 +54,14 @@ public class DevicePageController implements SensorEventListener {
     }
 
     public void setSensorsActive(boolean active) {
+        this.tabActive = active;
+        syncSensorRegistration();
+    }
+
+    private void syncSensorRegistration() {
         if (sensorManager == null) return;
-        if (active && !sensorsRegistered) {
+        boolean shouldListen = tabActive && activeSubTab == 2;
+        if (shouldListen && !sensorsRegistered) {
             try {
                 registerSensor(Sensor.TYPE_ACCELEROMETER);
                 registerSensor(Sensor.TYPE_MAGNETIC_FIELD);
@@ -64,7 +71,7 @@ public class DevicePageController implements SensorEventListener {
             } catch (Throwable t) {
                 DiagLog.warn("Sensor", "注册传感器监听异常", t);
             }
-        } else if (!active && sensorsRegistered) {
+        } else if (!shouldListen && sensorsRegistered) {
             try {
                 sensorManager.unregisterListener(this);
             } catch (Throwable ignored) {}
@@ -120,6 +127,7 @@ public class DevicePageController implements SensorEventListener {
             b.setBackground(UiKit.roundedBg(ctx, act ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
             subTabPanels.get(i).setVisibility(act ? View.VISIBLE : View.GONE);
         }
+        syncSensorRegistration();
         renderCurrentSubTab();
     }
 

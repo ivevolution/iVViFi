@@ -53,8 +53,16 @@ public class WifiCollector {
     private ConnectivityManager.NetworkCallback wifiNetCallback;
     private boolean registered = false;
 
+    private static final long STALE_GRACE_MS = 60_000L;
+
     private static final class CachedAp {
         long timestampUs;
+        long firstSeenMs;
+        long lastSeenMs;
+        long rssiSum;
+        int detectCount;
+        int minRssi;
+        int maxRssi;
         Models.WifiApInfo ap;
     }
 
@@ -62,6 +70,16 @@ public class WifiCollector {
     private final Set<String> seenBssids = new HashSet<>();
     private final WifiIeParser.ParseState reusableIeState = new WifiIeParser.ParseState();
     private byte[] ieScratchBuf = new byte[256];
+    private int lastResetVersion = 0;
+    private int sessionScanCount = 0;
+    private long lastMaxScanTsUs = 0L;
+    private int lastRawCount = -1;
+    private long lastStaleCheckElapsed = 0L;
+    private List<Models.WifiApInfo> lastResultCache = null;
+    private String lastRoamBssid = "";
+    private int lastRoamRssi = -100;
+    private long lastRoamAtMs = 0L;
+    private int lastAnnotVersion = -1;
 
     public WifiCollector(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -144,6 +162,11 @@ public class WifiCollector {
         }
     }
 
+    public Boolean isScanThrottleEnabled() {
+        if (wm == null || Build.VERSION.SDK_INT < 30) return null;
+        return Api30WifiHelper.isScanThrottleEnabled(wm);
+    }
+
     @SuppressWarnings("deprecation")
     public boolean triggerScan() {
         if (wm == null) return false;
@@ -189,21 +212,65 @@ public class WifiCollector {
         try {
             List<ScanResult> raw = wm.getScanResults();
             if (raw == null) return list;
+            ApLiveStore.setScanThrottleEnabled(isScanThrottleEnabled());
+            long nowWall = System.currentTimeMillis();
+            long nowElapsed = SystemClock.elapsedRealtime();
             long maxScanTsUs = 0L;
             synchronized (apCache) {
+                int resetVer = ApLiveStore.getSessionResetVersion();
+                if (resetVer != lastResetVersion) {
+                    lastResetVersion = resetVer;
+                    apCache.clear();
+                    sessionScanCount = 0;
+                    lastMaxScanTsUs = 0L;
+                    lastRawCount = -1;
+                    lastResultCache = null;
+                }
+                for (ScanResult sr : raw) {
+                    if (sr != null && sr.timestamp > maxScanTsUs) {
+                        maxScanTsUs = sr.timestamp;
+                    }
+                }
+                if (maxScanTsUs > 0L && maxScanTsUs == lastMaxScanTsUs
+                        && lastResultCache != null && raw.size() == lastRawCount
+                        && (nowElapsed - lastStaleCheckElapsed) < 5000L) {
+                    int curAnnotVer = ApLiveStore.getAnnotationVersion();
+                    boolean refreshAnnot = (curAnnotVer != lastAnnotVersion);
+                    for (Models.WifiApInfo ap : lastResultCache) {
+                        if (refreshAnnot) ap.annotation = ApAnnotationStore.get(this.ctx, ap.bssid);
+                        ap.isConnected = !ap.stale && connectedBssid != null && !connectedBssid.isEmpty()
+                                && connectedBssid.equalsIgnoreCase(ap.bssid);
+                    }
+                    if (refreshAnnot) lastAnnotVersion = curAnnotVer;
+                    return lastResultCache;
+                }
+                lastAnnotVersion = ApLiveStore.getAnnotationVersion();
+                lastStaleCheckElapsed = nowElapsed;
+                boolean isNewEpoch = (maxScanTsUs > 0L && maxScanTsUs != lastMaxScanTsUs)
+                        || (sessionScanCount == 0 && !raw.isEmpty());
+                if (isNewEpoch) {
+                    sessionScanCount++;
+                    lastMaxScanTsUs = maxScanTsUs;
+                    ApLiveStore.setSessionScanCount(sessionScanCount);
+                }
+                lastRawCount = raw.size();
                 seenBssids.clear();
                 for (ScanResult sr : raw) {
                     if (sr == null) continue;
                     long srTsUs = sr.timestamp;
-                    if (srTsUs > maxScanTsUs) {
-                        maxScanTsUs = srTsUs;
-                    }
+                    long srWallMs = srTsUs > 0L
+                            ? (nowWall - Math.max(0L, nowElapsed - (srTsUs / 1000L)))
+                            : nowWall;
                     String bssid = sr.BSSID != null ? sr.BSSID.toUpperCase(Locale.US) : "";
+                    CachedAp cached = !bssid.isEmpty() ? apCache.get(bssid) : null;
                     if (!bssid.isEmpty()) {
                         seenBssids.add(bssid);
-                        CachedAp cached = apCache.get(bssid);
                         if (cached != null && srTsUs > 0L && cached.timestampUs == srTsUs) {
                             Models.WifiApInfo ap = cached.ap;
+                            ap.stale = false;
+                            ap.sessionScans = sessionScanCount;
+                            ap.detectPct = sessionScanCount > 0
+                                    ? Math.min(100, (int) Math.round(cached.detectCount * 100.0 / sessionScanCount)) : 100;
                             ap.annotation = ApAnnotationStore.get(this.ctx, ap.bssid);
                             ap.isConnected = connectedBssid != null && !connectedBssid.isEmpty()
                                     && connectedBssid.equalsIgnoreCase(ap.bssid);
@@ -230,10 +297,10 @@ public class WifiCollector {
                     reusableIeState.reset();
                     if (Build.VERSION.SDK_INT >= 30) {
                         ieScratchBuf = Api30WifiHelper.parseInformationElements(
-                                sr, ap, reusableIeState, ieScratchBuf);
+                                sr, ap, reusableIeState, ieScratchBuf, ApLiveStore.isLowMemMode(this.ctx));
                     }
                     try {
-                        if (sr.is80211mcResponder()) reusableIeState.hasMc = true;
+                        if (sr.is80211mcResponder()) { reusableIeState.hasMc = true; ApLiveStore.putRttScanResult(bssid, sr); }
                     } catch (Throwable ignored) {}
                     if (ap.apName.isEmpty()) {
                         CharSequence vn = sr.venueName;
@@ -247,33 +314,122 @@ public class WifiCollector {
                         ap.has11r = true;
                     }
                     WifiIeParser.finalizeAp(ap, reusableIeState);
+                    ap.has80211mc = reusableIeState.hasMc;
+                    ap.channelRange = WifiIeParser.computeChannelRange(
+                            ap.channel, ap.centerChannel, ap.channelWidthMHz, ap.band);
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        Api33WifiHelper.fillMloInfo(sr, ap);
+                    }
                     ap.annotation = ApAnnotationStore.get(this.ctx, ap.bssid);
                     ap.extraFlags = buildExtraFlags(ap);
                     ap.isConnected = connectedBssid != null && !connectedBssid.isEmpty()
                             && connectedBssid.equalsIgnoreCase(ap.bssid);
-                    list.add(ap);
+                    ap.stale = false;
 
-                    if (!bssid.isEmpty() && srTsUs > 0L) {
-                        CachedAp entry = apCache.get(bssid);
+                    if (!bssid.isEmpty()) {
+                        CachedAp entry = cached;
                         if (entry == null) {
                             entry = new CachedAp();
+                            entry.firstSeenMs = srWallMs;
+                            entry.lastSeenMs = srWallMs;
+                            entry.detectCount = 1;
+                            entry.rssiSum = ap.rssiDbm;
+                            entry.minRssi = ap.rssiDbm;
+                            entry.maxRssi = ap.rssiDbm;
                             apCache.put(bssid, entry);
+                            if (sessionScanCount > 1) {
+                                ApLiveStore.recordEnvEvent(srWallMs, "新发现", bssid, ap.ssid,
+                                        ap.band + " CH" + ap.channel + " · " + ap.rssiDbm + " dBm");
+                            }
+                        } else {
+                            if (entry.ap != null && sessionScanCount > 1) {
+                                if (entry.ap.channel != ap.channel || entry.ap.channelWidthMHz != ap.channelWidthMHz) {
+                                    ApLiveStore.recordEnvEvent(srWallMs, "信道变更", bssid, ap.ssid,
+                                            "CH" + entry.ap.channel + "/" + entry.ap.channelWidthMHz + "M → CH" + ap.channel + "/" + ap.channelWidthMHz + "M");
+                                }
+                                if (entry.ap.security != null && !entry.ap.security.equals(ap.security)) {
+                                    ApLiveStore.recordEnvEvent(srWallMs, "加密变更", bssid, ap.ssid,
+                                            entry.ap.security + " → " + ap.security);
+                                }
+                            }
+                            if (srTsUs <= 0L || entry.timestampUs != srTsUs) {
+                                entry.detectCount++;
+                                entry.rssiSum += ap.rssiDbm;
+                                if (ap.rssiDbm < entry.minRssi) entry.minRssi = ap.rssiDbm;
+                                if (ap.rssiDbm > entry.maxRssi) entry.maxRssi = ap.rssiDbm;
+                            }
+                            entry.lastSeenMs = srWallMs;
                         }
                         entry.timestampUs = srTsUs;
                         entry.ap = ap;
+                        ap.firstSeenMs = entry.firstSeenMs;
+                        ap.lastSeenMs = entry.lastSeenMs;
+                        ap.detectCount = entry.detectCount;
+                        ap.minRssiDbm = entry.minRssi;
+                        ap.maxRssiDbm = entry.maxRssi;
+                        ap.avgRssiDbm = (int) Math.round((double) entry.rssiSum / entry.detectCount);
+                        ap.sessionScans = sessionScanCount;
+                        ap.detectPct = sessionScanCount > 0
+                                ? Math.min(100, (int) Math.round(entry.detectCount * 100.0 / sessionScanCount)) : 100;
+                    } else {
+                        ap.firstSeenMs = srWallMs;
+                        ap.lastSeenMs = srWallMs;
+                        ap.detectCount = 1;
+                        ap.minRssiDbm = ap.rssiDbm;
+                        ap.maxRssiDbm = ap.rssiDbm;
+                        ap.avgRssiDbm = ap.rssiDbm;
                     }
+                    list.add(ap);
                 }
-                Iterator<String> it = apCache.keySet().iterator();
+                Iterator<Map.Entry<String, CachedAp>> it = apCache.entrySet().iterator();
                 while (it.hasNext()) {
-                    if (!seenBssids.contains(it.next())) {
-                        it.remove();
+                    Map.Entry<String, CachedAp> e = it.next();
+                    if (!seenBssids.contains(e.getKey())) {
+                        CachedAp staleEntry = e.getValue();
+                        if (staleEntry != null && staleEntry.ap != null
+                                && (nowWall - staleEntry.lastSeenMs) <= STALE_GRACE_MS) {
+                            if (!staleEntry.ap.stale && sessionScanCount > 1) {
+                                ApLiveStore.recordEnvEvent(nowWall, "消失", staleEntry.ap.bssid, staleEntry.ap.ssid,
+                                        "最后信号 " + staleEntry.ap.rssiDbm + " dBm");
+                            }
+                            staleEntry.ap.stale = true;
+                            staleEntry.ap.isConnected = false;
+                            staleEntry.ap.rawIes = null;
+                            staleEntry.ap.sessionScans = sessionScanCount;
+                            staleEntry.ap.detectPct = sessionScanCount > 0
+                                    ? Math.min(100, (int) Math.round(staleEntry.detectCount * 100.0 / sessionScanCount)) : 0;
+                            staleEntry.ap.annotation = ApAnnotationStore.get(this.ctx, staleEntry.ap.bssid);
+                            list.add(staleEntry.ap);
+                        } else {
+                            it.remove();
+                        }
                     }
                 }
+            }
+            ApLiveStore.assignMacGroups(list);
+            ApLiveStore.detectBssColorConflicts(list);
+            if (connectedBssid != null && !connectedBssid.isEmpty() && !"00:00:00:00:00:00".equals(connectedBssid)) {
+                int curRssi = -100;
+                String curSsid = "";
+                for (Models.WifiApInfo a : list) {
+                    if (a.isConnected) { curRssi = a.rssiDbm; curSsid = a.ssid; break; }
+                }
+                if (!lastRoamBssid.isEmpty() && !lastRoamBssid.equalsIgnoreCase(connectedBssid)) {
+                    long dwellSec = lastRoamAtMs > 0L ? Math.max(0L, (nowWall - lastRoamAtMs) / 1000L) : 0L;
+                    ApLiveStore.recordEnvEvent(nowWall, "漫游", connectedBssid, curSsid,
+                            lastRoamBssid + " (" + lastRoamRssi + ") → " + connectedBssid + " (" + curRssi + " dBm, 驻留" + dwellSec + "s)");
+                    lastRoamAtMs = nowWall;
+                } else if (lastRoamBssid.isEmpty()) {
+                    lastRoamAtMs = nowWall;
+                }
+                lastRoamBssid = connectedBssid;
+                lastRoamRssi = curRssi;
             }
             Collections.sort(list, new Comparator<Models.WifiApInfo>() {
                 @Override
                 public int compare(Models.WifiApInfo a, Models.WifiApInfo b) {
                     if (a.isConnected != b.isConnected) return a.isConnected ? -1 : 1;
+                    if (a.stale != b.stale) return a.stale ? 1 : -1;
                     return Integer.compare(b.rssiDbm, a.rssiDbm);
                 }
             });
@@ -282,6 +438,7 @@ public class WifiCollector {
                 long ageMs = Math.max(0L, SystemClock.elapsedRealtime() - (maxScanTsUs / 1000L));
                 scanWallMs = System.currentTimeMillis() - ageMs;
             }
+            synchronized (apCache) { lastResultCache = list; }
             ApLiveStore.update(list, scanWallMs);
         } catch (SecurityException se) {
             DiagLog.log("WiFi", "读取扫描列表缺少定位权限");
@@ -330,10 +487,15 @@ public class WifiCollector {
             }
             if (Build.VERSION.SDK_INT >= 30) {
                 info.standard = Api30WifiHelper.getWifiInfoStandard(wi);
+                info.maxSupportedTxMbps = Api30WifiHelper.getMaxSupportedTxMbps(wi);
+                info.maxSupportedRxMbps = Api30WifiHelper.getMaxSupportedRxMbps(wi);
             } else {
                 info.standard = info.frequencyMHz >= 5000 ? "802.11a/n/ac" : "802.11b/g/n";
             }
 
+            if (Build.VERSION.SDK_INT >= 33) {
+                Api33WifiHelper.fillConnectionMlo(wi, info);
+            }
             if (scannedAps != null) {
                 for (Models.WifiApInfo ap : scannedAps) {
                     if (ap.bssid.equalsIgnoreCase(info.bssid)) {
@@ -512,6 +674,15 @@ public class WifiCollector {
             try { return standardToString(sr.getWifiStandard()); } catch (Throwable t) { return "--"; }
         }
 
+        static Boolean isScanThrottleEnabled(WifiManager wm) {
+            if (Build.VERSION.SDK_INT < 30 || wm == null) return null;
+            try {
+                return wm.isScanThrottleEnabled();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
         static String standardToString(int std) {
             switch (std) {
                 case ScanResult.WIFI_STANDARD_LEGACY: return "802.11a/b/g";
@@ -523,26 +694,49 @@ public class WifiCollector {
             }
         }
 
+        static int getMaxSupportedTxMbps(WifiInfo wi) {
+            if (Build.VERSION.SDK_INT < 30 || wi == null) return 0;
+            try { int v = wi.getMaxSupportedTxLinkSpeedMbps(); return v > 0 ? v : 0; } catch (Throwable t) { return 0; }
+        }
+
+        static int getMaxSupportedRxMbps(WifiInfo wi) {
+            if (Build.VERSION.SDK_INT < 30 || wi == null) return 0;
+            try { int v = wi.getMaxSupportedRxLinkSpeedMbps(); return v > 0 ? v : 0; } catch (Throwable t) { return 0; }
+        }
+
         static byte[] parseInformationElements(
-                ScanResult sr, Models.WifiApInfo ap, WifiIeParser.ParseState st, byte[] scratch) {
+                ScanResult sr, Models.WifiApInfo ap, WifiIeParser.ParseState st, byte[] scratch, boolean lowMem) {
             if (Build.VERSION.SDK_INT < 30) return scratch;
             try {
                 List<ScanResult.InformationElement> ies = sr.getInformationElements();
                 if (ies == null) return scratch;
+                List<Models.RawIeEntry> rawList = lowMem ? null : new ArrayList<>(ies.size());
+                int totalBytes = 0;
                 for (ScanResult.InformationElement ie : ies) {
                     int id = ie.getId();
                     int idExt = ie.getIdExt();
-                    if (!WifiIeParser.isSupportedIe(id, idExt)) continue;
                     ByteBuffer buf = ie.getBytes();
-                    if (buf == null) continue;
-                    int rem = buf.remaining();
-                    if (rem <= 0) continue;
-                    if (scratch == null || rem > scratch.length) {
-                        scratch = new byte[Math.max(256, rem)];
+                    int rem = buf != null ? buf.remaining() : 0;
+                    totalBytes += rem + 2;
+                    boolean supported = rem > 0 && WifiIeParser.isSupportedIe(id, idExt);
+                    if (lowMem) {
+                        if (supported) {
+                            if (scratch == null || scratch.length < rem) scratch = new byte[Math.max(256, rem)];
+                            buf.get(scratch, 0, rem);
+                            WifiIeParser.parseIe(id, idExt, scratch, rem, ap, st);
+                        }
+                    } else {
+                        byte[] copy = rem > 0 ? new byte[rem] : new byte[0];
+                        if (rem > 0) buf.get(copy, 0, rem);
+                        rawList.add(new Models.RawIeEntry(id, idExt, copy));
+                        if (supported) {
+                            WifiIeParser.parseIe(id, idExt, copy, rem, ap, st);
+                        }
                     }
-                    buf.get(scratch, 0, rem);
-                    WifiIeParser.parseIe(id, idExt, scratch, rem, ap, st);
                 }
+                ap.ieCount = ies.size();
+                ap.ieTotalBytes = totalBytes;
+                ap.rawIes = rawList;
             } catch (Throwable ignored) {}
             return scratch;
         }
@@ -597,6 +791,28 @@ public class WifiCollector {
             } catch (Throwable t) {
                 return null;
             }
+        }
+
+        static void fillMloInfo(ScanResult sr, Models.WifiApInfo ap) {
+            if (Build.VERSION.SDK_INT < 33 || sr == null || ap == null) return;
+            try {
+                android.net.MacAddress mld = sr.getApMldMacAddress();
+                if (mld != null) ap.mldMac = mld.toString().toUpperCase(Locale.US);
+                int lid = sr.getApMloLinkId();
+                if (lid >= 0 && lid <= 15) ap.mloLinkId = lid;
+                List<android.net.wifi.MloLink> links = sr.getAffiliatedMloLinks();
+                if (links != null) ap.mloAffiliatedCount = links.size();
+            } catch (Throwable ignored) {}
+        }
+
+        static void fillConnectionMlo(WifiInfo wi, Models.WifiConnectionInfo info) {
+            if (Build.VERSION.SDK_INT < 33 || wi == null || info == null) return;
+            try {
+                android.net.MacAddress mld = wi.getApMldMacAddress();
+                if (mld != null) info.mldMac = mld.toString().toUpperCase(Locale.US);
+                int lid = wi.getApMloLinkId();
+                if (lid >= 0 && lid <= 15) info.mloLinkId = lid;
+            } catch (Throwable ignored) {}
         }
     }
 

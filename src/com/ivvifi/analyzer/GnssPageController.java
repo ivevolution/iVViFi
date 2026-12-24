@@ -1,7 +1,12 @@
 package com.ivvifi.analyzer;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.Toast;
 import android.graphics.Typeface;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -59,6 +64,7 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private OnNmeaMessageListener nmeaListener;
     private boolean gnssRegistered = false;
 
+    private boolean compassTabActive = false;
     private boolean compassRegistered = false;
     private final float[] accelVals = new float[3];
     private final float[] magVals = new float[3];
@@ -96,12 +102,18 @@ public class GnssPageController implements LocationListener, SensorEventListener
     private final LinkedList<String> nmeaLines = new LinkedList<>();
 
     private final Models.GnssFixInfo latestGnss = new Models.GnssFixInfo();
+    private static final String PREF_GNSS_REF = "ivvifi_gnss_ref";
+    private boolean hasRefPoint = false;
+    private double refLat = 0.0;
+    private double refLon = 0.0;
+    private Button refPointBtn;
 
     public GnssPageController(Context ctx, Host host) {
         this.ctx = ctx;
         this.host = host;
         this.locationManager = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
         this.sensorManager = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
+        loadRefPoint();
         this.root = buildView();
     }
 
@@ -123,7 +135,13 @@ public class GnssPageController implements LocationListener, SensorEventListener
     }
 
     public void setCompassActive(boolean active) {
+        this.compassTabActive = active;
+        syncCompassRegistration();
+    }
+
+    private void syncCompassRegistration() {
         if (sensorManager == null) return;
+        boolean active = compassTabActive && activeSubTab == 0;
         if (active && !compassRegistered) {
             try {
                 Sensor rot = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
@@ -207,6 +225,13 @@ public class GnssPageController implements LocationListener, SensorEventListener
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 0f, this, Looper.getMainLooper());
             }
             gnssStatusCallback = new GnssStatus.Callback() {
+                @Override
+                public void onFirstFix(int ttffMillis) {
+                    if (ttffMillis > 0 && latestGnss.ttffMs <= 0) {
+                        latestGnss.ttffMs = ttffMillis;
+                    }
+                }
+
                 @Override
                 public void onSatelliteStatusChanged(GnssStatus status) {
                     if (status == null) return;
@@ -341,6 +366,7 @@ public class GnssPageController implements LocationListener, SensorEventListener
 
     private void selectSubTab(int idx) {
         activeSubTab = idx;
+        syncCompassRegistration();
         for (int i = 0; i < subTabBtns.size(); i++) {
             boolean act = (i == idx);
             Button b = subTabBtns.get(i);
@@ -365,7 +391,16 @@ public class GnssPageController implements LocationListener, SensorEventListener
         ll.addView(skyCard);
 
         LinearLayout fixCard = UiKit.card(ctx);
-        fixCard.addView(UiKit.cardTitle(ctx, "位置信息"));
+        LinearLayout fixHdr = new LinearLayout(ctx);
+        fixHdr.setOrientation(LinearLayout.HORIZONTAL);
+        fixHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView fixTitle = UiKit.cardTitle(ctx, "位置信息");
+        fixTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        refPointBtn = UiKit.chipButton(ctx, hasRefPoint ? "基准点 ✓" : "基准校验", hasRefPoint);
+        refPointBtn.setOnClickListener(v -> showRefPointDialog());
+        fixHdr.addView(fixTitle);
+        fixHdr.addView(refPointBtn);
+        fixCard.addView(fixHdr);
         LinearLayout tbl = new LinearLayout(ctx);
         tbl.setOrientation(LinearLayout.VERTICAL);
         fixCard.addView(tbl);
@@ -580,6 +615,8 @@ public class GnssPageController implements LocationListener, SensorEventListener
         Models.GnssFixInfo g = latestGnss;
         skyplotView.setSatellites(g.satellites);
         fixKv.set("卫星 (用/见)", g.satUsed + " / " + g.satVisible, UiKit.ACCENT_GREEN);
+        String dualBand = computeDualBandSummary(g.satellites);
+        fixKv.set("双频 (L1/L5)", dualBand, dualBand.contains("L5: ") && !dualBand.contains("L5: 0") ? UiKit.ACCENT_CYAN : 0);
 
         if (g.hasFix) {
             double[] gcj = RFMath.wgs84ToGcj02(g.latitude, g.longitude);
@@ -604,12 +641,29 @@ public class GnssPageController implements LocationListener, SensorEventListener
         }
         updateHeadingRow();
         fixKv.set("DOP (P/H/V)", g.pdop + " / " + g.hdop + " / " + g.vdop, 0);
+        if (g.ttffMs > 0) {
+            fixKv.set("首次定位", String.format(Locale.US, "%.1f s", g.ttffMs / 1000.0), UiKit.ACCENT_GREEN);
+        }
         fixKv.set("定位源", g.provider != null && !g.provider.isEmpty() ? g.provider : "--", 0);
+        if (g.hasFix && hasRefPoint) {
+            double errM = RFMath.haversineMeters(g.latitude, g.longitude, refLat, refLon);
+            double brg = RFMath.initialBearingDeg(refLat, refLon, g.latitude, g.longitude);
+            int errCol = errM <= Math.max(1.0, g.accuracyM) ? RFMath.COLOR_EXCELLENT
+                    : (errM <= Math.max(2.0, g.accuracyM * 2.0) ? RFMath.COLOR_FAIR : RFMath.COLOR_POOR);
+            String errStr = String.format(Locale.US, "%.2fm (%s) · 标称±%.1fm",
+                    errM, RFMath.bearingToCardinal((float) brg), g.accuracyM);
+            fixKv.set("实测误差", errStr, errCol);
+        }
         if (g.hasFix) {
-            fixKv.hideUnused("卫星 (用/见)", "WGS-84", "度分秒", "GCJ-02", "BD-09",
-                    "水平精度", "垂直精度", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "定位源");
+            if (hasRefPoint) {
+                fixKv.hideUnused("卫星 (用/见)", "双频 (L1/L5)", "WGS-84", "度分秒", "GCJ-02", "BD-09",
+                        "水平精度", "实测误差", "垂直精度", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "首次定位", "定位源");
+            } else {
+                fixKv.hideUnused("卫星 (用/见)", "双频 (L1/L5)", "WGS-84", "度分秒", "GCJ-02", "BD-09",
+                        "水平精度", "垂直精度", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "首次定位", "定位源");
+            }
         } else {
-            fixKv.hideUnused("卫星 (用/见)", "定位状态", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "定位源");
+            fixKv.hideUnused("卫星 (用/见)", "双频 (L1/L5)", "定位状态", "海拔", "速度", "航向", "朝向", "DOP (P/H/V)", "首次定位", "定位源");
         }
     }
 
@@ -686,5 +740,120 @@ public class GnssPageController implements LocationListener, SensorEventListener
         StringBuilder sb = new StringBuilder();
         for (String s : nmeaLines) sb.append(s).append('\n');
         nmeaLogTv.setText(sb.toString());
+    }
+
+    public static String computeDualBandSummary(List<Models.GnssSatInfo> sats) {
+        if (sats == null || sats.isEmpty()) return "--";
+        int l1Cnt = 0, l5Cnt = 0;
+        int l1Cn0N = 0, l5Cn0N = 0;
+        double l1Cn0Sum = 0.0, l5Cn0Sum = 0.0;
+        for (Models.GnssSatInfo s : sats) {
+            if (s == null || s.carrierFreqMHz <= 0f) continue;
+            float f = s.carrierFreqMHz;
+            if (f >= 1500f && f <= 1650f) {
+                l1Cnt++;
+                if (s.cn0DbHz > 0f) { l1Cn0Sum += s.cn0DbHz; l1Cn0N++; }
+            } else if (f >= 1150f && f <= 1300f) {
+                l5Cnt++;
+                if (s.cn0DbHz > 0f) { l5Cn0Sum += s.cn0DbHz; l5Cn0N++; }
+            }
+        }
+        if (l1Cnt == 0 && l5Cnt == 0) return "--";
+        String l1Part = l1Cnt > 0
+                ? (l1Cn0N > 0 ? String.format(Locale.US, "L1: %d颗 (%.1f)", l1Cnt, l1Cn0Sum / l1Cn0N)
+                              : String.format(Locale.US, "L1: %d颗", l1Cnt))
+                : "L1: 0颗";
+        String l5Part = l5Cnt > 0
+                ? (l5Cn0N > 0 ? String.format(Locale.US, "L5: %d颗 (%.1f)", l5Cnt, l5Cn0Sum / l5Cn0N)
+                              : String.format(Locale.US, "L5: %d颗", l5Cnt))
+                : "L5: 0颗";
+        return l1Part + " / " + l5Part;
+    }
+
+    private void loadRefPoint() {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREF_GNSS_REF, Context.MODE_PRIVATE);
+            hasRefPoint = sp.getBoolean("has_ref", false);
+            if (hasRefPoint) {
+                refLat = Double.parseDouble(sp.getString("ref_lat", "0"));
+                refLon = Double.parseDouble(sp.getString("ref_lon", "0"));
+            }
+        } catch (Throwable ignored) {
+            hasRefPoint = false;
+        }
+    }
+
+    private void saveRefPoint(boolean enabled, double lat, double lon) {
+        hasRefPoint = enabled;
+        refLat = lat;
+        refLon = lon;
+        try {
+            SharedPreferences.Editor ed = ctx.getSharedPreferences(PREF_GNSS_REF, Context.MODE_PRIVATE).edit();
+            ed.putBoolean("has_ref", enabled);
+            if (enabled) {
+                ed.putString("ref_lat", String.format(Locale.US, "%.7f", lat));
+                ed.putString("ref_lon", String.format(Locale.US, "%.7f", lon));
+            }
+            ed.apply();
+        } catch (Throwable ignored) {}
+        if (refPointBtn != null) {
+            refPointBtn.setText(hasRefPoint ? "基准点 ✓" : "基准校验");
+            refPointBtn.setTextColor(hasRefPoint ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
+            refPointBtn.setBackground(UiKit.roundedBg(ctx,
+                    hasRefPoint ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+        }
+        renderSkyplotAndFix();
+    }
+
+    private void showRefPointDialog() {
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(ctx, 16);
+        box.setPadding(p, UiKit.dp(ctx, 10), p, UiKit.dp(ctx, 4));
+
+        TextView hint = new TextView(ctx);
+        hint.setText("输入已知 WGS-84 基准点坐标，实时对比实测水平误差与系统标称精度（纯离线计算）。");
+        hint.setTextColor(UiKit.TEXT_SUB);
+        hint.setTextSize(11.5f);
+        hint.setPadding(0, 0, 0, UiKit.dp(ctx, 8));
+        box.addView(hint);
+
+        EditText latEd = new EditText(ctx);
+        latEd.setHint("参考纬度 (-90 ~ 90)");
+        latEd.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        if (hasRefPoint) latEd.setText(String.format(Locale.US, "%.6f", refLat));
+        else if (latestGnss.hasFix) latEd.setText(String.format(Locale.US, "%.6f", latestGnss.latitude));
+        box.addView(latEd);
+
+        EditText lonEd = new EditText(ctx);
+        lonEd.setHint("参考经度 (-180 ~ 180)");
+        lonEd.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        if (hasRefPoint) lonEd.setText(String.format(Locale.US, "%.6f", refLon));
+        else if (latestGnss.hasFix) lonEd.setText(String.format(Locale.US, "%.6f", latestGnss.longitude));
+        box.addView(lonEd);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx)
+                .setTitle("离线基准点误差校验")
+                .setView(box)
+                .setPositiveButton("保存并校验", (d, w) -> {
+                    try {
+                        double la = Double.parseDouble(latEd.getText().toString().trim());
+                        double lo = Double.parseDouble(lonEd.getText().toString().trim());
+                        if (la < -90.0 || la > 90.0 || lo < -180.0 || lo > 180.0) {
+                            Toast.makeText(ctx, "经纬度超出有效范围", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        saveRefPoint(true, la, lo);
+                    } catch (Throwable ignored) {
+                        Toast.makeText(ctx, "请输入有效数字坐标", Toast.LENGTH_SHORT).show();
+                    }
+                });
+        if (latestGnss.hasFix) {
+            b.setNeutralButton("锁定当前点", (d, w) -> saveRefPoint(true, latestGnss.latitude, latestGnss.longitude));
+        }
+        b.setNegativeButton(hasRefPoint ? "清除基准" : "取消", (d, w) -> {
+            if (hasRefPoint) saveRefPoint(false, 0.0, 0.0);
+        });
+        b.show();
     }
 }

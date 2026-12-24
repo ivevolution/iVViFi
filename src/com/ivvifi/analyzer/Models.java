@@ -59,6 +59,65 @@ public final class Models {
         public String akmSuite = "";
         public String pmfStatus = "";
         public int maxPowerDbm = Integer.MIN_VALUE;
+
+        // Session lifecycle, RSSI stability, and physical AP grouping
+        public long firstSeenMs = 0L;
+        public long lastSeenMs = 0L;
+        public int detectCount = 1;
+        public int minRssiDbm = -100;
+        public int maxRssiDbm = -100;
+        public int avgRssiDbm = -100;
+        public boolean stale = false;
+        public int macGroupId = 0;
+        public int detectPct = 0;
+        public int sessionScans = 0;
+        public String channelRange = "";
+        public String mldMac = "";
+        public int mloLinkId = -1;
+        public int mloAffiliatedCount = 0;
+        public boolean has80211mc = false;
+        public List<RawIeEntry> rawIes = null;
+        public int bssColor = 0;
+        public boolean bssColorDisabled = false;
+        public boolean bssColorConflict = false;
+        public String rsnxFlags = "";
+        public boolean wpsLocked = false;
+        public boolean erpProtection = false;
+        public boolean hasRnr6g = false;
+        public boolean hasMultiBssid = false;
+        public int ieCount = 0;
+        public int ieTotalBytes = 0;
+        public String diagBadges = "";
+        public int puncturedBitmap = 0;
+        public String spatialReuseInfo = "";
+    }
+
+    public static final class WifiEnvEvent {
+        public final long wallMs;
+        public final String type;
+        public final String bssid;
+        public final String ssid;
+        public final String detail;
+
+        public WifiEnvEvent(long wallMs, String type, String bssid, String ssid, String detail) {
+            this.wallMs = wallMs;
+            this.type = type;
+            this.bssid = bssid;
+            this.ssid = ssid;
+            this.detail = detail;
+        }
+    }
+
+    public static final class RawIeEntry {
+        public final int id;
+        public final int idExt;
+        public final byte[] payload;
+
+        public RawIeEntry(int id, int idExt, byte[] payload) {
+            this.id = id;
+            this.idExt = idExt;
+            this.payload = payload;
+        }
     }
 
     public static class WifiConnectionInfo {
@@ -82,6 +141,10 @@ public final class Models {
         public String security = "--";
         public int stationCount = -1;
         public int channelUtilPct = -1;
+        public int maxSupportedTxMbps = 0;
+        public int maxSupportedRxMbps = 0;
+        public String mldMac = "";
+        public int mloLinkId = -1;
     }
 
     public static class WifiRoamEvent {
@@ -205,6 +268,7 @@ public final class Models {
         public String pdop = "--";
         public String hdop = "--";
         public String vdop = "--";
+        public int ttffMs = -1;
         public int satVisible = 0;
         public int satUsed = 0;
         public List<GnssSatInfo> satellites = new ArrayList<>();
@@ -224,6 +288,7 @@ public final class Models {
             c.pdop = this.pdop;
             c.hdop = this.hdop;
             c.vdop = this.vdop;
+            c.ttffMs = this.ttffMs;
             c.satVisible = this.satVisible;
             c.satUsed = this.satUsed;
             c.satellites = new ArrayList<>(this.satellites.size());

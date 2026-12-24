@@ -19,7 +19,7 @@ public class MainActivity extends Activity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
     private final SimpleDateFormat hhmmss = new SimpleDateFormat("HH:mm:ss", Locale.US);
-    private final long[] tabRefreshMs = new long[4];
+    private final Date tmpDate = new Date(); private final long[] tabRefreshMs = new long[4]; private String lastTopTimeText = "";
     private WifiCollector wifiCollector; private CellularCollector cellularCollector; private SnapshotManager snapshotManager;
     private WifiPageController wifiPage; private CellularPageController cellPage; private GnssPageController gnssPage;
     private DevicePageController devicePage; private ToolsPageController toolsPage;
@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
     private final List<Button> navBtns = new ArrayList<>();
     private final List<View> pageViews = new ArrayList<>();
     private int activeTab = 0;
-    private boolean paused = false, trackRecording = false, bgMonitorEnabled = false, initialized = false;
+    private boolean paused = false, trackRecording = false, bgMonitorEnabled = false, initialized = false, resumed = false;
     private final UiKit.TabSwipeHelper swipeHelper = new UiKit.TabSwipeHelper();
     private final UiKit.TabSwipeHelper.Callback swipeCallback = new UiKit.TabSwipeHelper.Callback() {
         @Override public int getActiveTab() { return activeTab; }
@@ -45,7 +45,8 @@ public class MainActivity extends Activity {
     private Models.ExportResult lastExportResult = null;
     private final Runnable pollTask = new Runnable() {
         @Override public void run() {
-            if (initialized && !paused && !pollBusy) triggerBackgroundPoll(false);
+            if (!resumed && (!isBackgroundActive() || ApLiveStore.isDetailTableVisible())) return;
+            if (initialized && !paused && !pollBusy && !ApLiveStore.isDetailTableVisible()) triggerBackgroundPoll(false);
             mainHandler.postDelayed(this, activeTab == 0 ? ApLiveStore.getPollDelayMs(MainActivity.this) : POLL_INTERVAL_MS);
         }
     };
@@ -72,7 +73,7 @@ public class MainActivity extends Activity {
         if (!initialized || isFinishing() || isDestroyed()) return;
         try {
             wifiCollector.registerCallbacks(bgExecutor, () -> mainHandler.post(() -> {
-                if (initialized && !paused) triggerBackgroundPoll(true);
+                if (initialized && !paused && (resumed || isBackgroundActive()) && !ApLiveStore.isDetailTableVisible()) triggerBackgroundPoll(true);
             }));
         } catch (Throwable t) { DiagLog.warn("Startup", "WiFi 回调注册异常", t); }
         try {
@@ -84,7 +85,7 @@ public class MainActivity extends Activity {
     }
     @Override
     protected void onResume() {
-        super.onResume();
+        super.onResume(); resumed = true;
         if (!initialized) return;
         try {
             if (hasLocationPerm() && gnssPage != null) gnssPage.startGnssUpdates();
@@ -95,9 +96,9 @@ public class MainActivity extends Activity {
     }
     @Override
     protected void onPause() {
-        super.onPause();
+        super.onPause(); resumed = false;
         if (!initialized) return;
-        mainHandler.removeCallbacks(clockTask); if (!isBackgroundActive()) mainHandler.removeCallbacks(pollTask);
+        mainHandler.removeCallbacks(clockTask); if (!isBackgroundActive() || ApLiveStore.isDetailTableVisible()) mainHandler.removeCallbacks(pollTask);
         try {
             if (devicePage != null) devicePage.setSensorsActive(false); if (gnssPage != null) gnssPage.setCompassActive(false);
             if (!isBackgroundActive() && gnssPage != null) gnssPage.stopGnssUpdates();
@@ -108,7 +109,7 @@ public class MainActivity extends Activity {
         mainHandler.removeCallbacksAndMessages(null);
         try { if (gnssPage != null) { gnssPage.stopGnssUpdates(); gnssPage.setCompassActive(false); } if (devicePage != null) devicePage.setSensorsActive(false); } catch (Throwable ignored) {}
         try { if (wifiCollector != null) wifiCollector.unregisterCallbacks(); if (cellularCollector != null) cellularCollector.unregisterListeners(); } catch (Throwable ignored) {}
-        try { if (wifiPage != null) wifiPage.shutdown(); TrackingForegroundService.stop(this); bgExecutor.shutdownNow(); } catch (Throwable ignored) {}
+        try { ApLocatorBeep.stop(); if (wifiPage != null) wifiPage.shutdown(); TrackingForegroundService.stop(this); bgExecutor.shutdownNow(); } catch (Throwable ignored) {}
         super.onDestroy();
     }
     @Override
@@ -183,10 +184,11 @@ public class MainActivity extends Activity {
     }
     private void updateTopTimeText() {
         if (timeStatusTv == null) return;
-        if (activeTab >= 4) { timeStatusTv.setVisibility(View.INVISIBLE); return; }
-        timeStatusTv.setVisibility(View.VISIBLE);
-        long r = tabRefreshMs[activeTab];
-        timeStatusTv.setText("当前 " + hhmmss.format(new Date()) + "\n刷新 " + (r > 0 ? hhmmss.format(new Date(r)) : "--"));
+        if (activeTab >= 4) { if (timeStatusTv.getVisibility() != View.INVISIBLE) timeStatusTv.setVisibility(View.INVISIBLE); return; }
+        if (timeStatusTv.getVisibility() != View.VISIBLE) timeStatusTv.setVisibility(View.VISIBLE);
+        tmpDate.setTime(System.currentTimeMillis()); String nowStr = hhmmss.format(tmpDate);
+        long r = tabRefreshMs[activeTab]; String refStr = "--"; if (r > 0L) { tmpDate.setTime(r); refStr = hhmmss.format(tmpDate); }
+        String txt = "当前 " + nowStr + "\n刷新 " + refStr; if (!txt.equals(lastTopTimeText)) { lastTopTimeText = txt; timeStatusTv.setText(txt); }
     }
     @SuppressWarnings("deprecation")
     private void applyEdgeToEdgeInsets(View root) {

@@ -35,7 +35,33 @@ fi
 
 find "$ROOT/src" "$ROOT/build/gen" -name "*.java" > "$ROOT/build/sources.txt"
 javac -g:none --release 11 -encoding UTF-8 -classpath "$ANDROID_JAR" -d "$ROOT/build/obj" @"$ROOT/build/sources.txt"
-"$BT/d8" --release --min-api 26 --lib "$ANDROID_JAR" --output "$ROOT/build/dex" $(find "$ROOT/build/obj" -name "*.class")
+
+CLASS_FILES=()
+while IFS= read -r cf; do
+  CLASS_FILES+=("$cf")
+done < <(find "$ROOT/build/obj" -name "*.class" | sort)
+
+R8_JAR=""
+if [ -f "$BT/lib/d8.jar" ] && javap -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 >/dev/null 2>&1; then
+  R8_JAR="$BT/lib/d8.jar"
+elif [ -d "$SDK/cmdline-tools" ]; then
+  CAND="$(find "$SDK/cmdline-tools" -name "r8.jar" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$CAND" ] && javap -cp "$CAND" com.android.tools.r8.R8 >/dev/null 2>&1; then
+    R8_JAR="$CAND"
+  fi
+fi
+
+if [ -n "$R8_JAR" ] && [ -f "$ROOT/proguard-rules.pro" ] && [ "${DISABLE_R8:-0}" != "1" ]; then
+  echo "DEX compiler: R8 ($R8_JAR)"
+  java -cp "$R8_JAR" com.android.tools.r8.R8 \
+    --release --min-api 26 --lib "$ANDROID_JAR" \
+    --pg-conf "$ROOT/proguard-rules.pro" \
+    --output "$ROOT/build/dex" "${CLASS_FILES[@]}"
+else
+  echo "DEX compiler: d8 ($BT/d8)"
+  "$BT/d8" --release --min-api 26 --lib "$ANDROID_JAR" \
+    --output "$ROOT/build/dex" "${CLASS_FILES[@]}"
+fi
 
 python3 - "$ROOT/build/unsigned.apk" "$ROOT/build/dex/classes.dex" << 'PY'
 import sys, zipfile

@@ -1,10 +1,10 @@
 build/
 *.apk
-*.jks
+*.idsig
 *.keystore
+*.jks
 *.class
 *.dex
-.idea/
-.gradle/
 .DS_Store
-__pycache__/
+.idea/
+*.iml

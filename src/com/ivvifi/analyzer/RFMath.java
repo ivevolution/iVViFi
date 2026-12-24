@@ -58,6 +58,10 @@ public final class RFMath {
         return "未知";
     }
 
+    public static boolean is6GhzPsc(int channel) {
+        return channel >= 5 && channel <= 229 && ((channel - 5) % 16 == 0);
+    }
+
     public static boolean is5GHzDfsChannel(int channel) {
         return (channel >= 52 && channel <= 64) || (channel >= 100 && channel <= 144);
     }
@@ -289,7 +293,24 @@ public final class RFMath {
                 }
             }
         }
+        int firstByte = (val >> 16) & 0xFF;
+        if ((firstByte & 0x02) != 0 && (firstByte & 0x01) == 0) {
+            return "随机/本地 MAC";
+        }
         return "";
+    }
+
+    public static boolean isLocallyAdministeredMac(String bssid) {
+        if (bssid == null || bssid.length() < 2) return false;
+        int val = 0, nibbles = 0;
+        for (int i = 0; i < bssid.length() && nibbles < 2; i++) {
+            char c = bssid.charAt(i);
+            int d = (c >= '0' && c <= '9') ? (c - '0')
+                    : (c >= 'A' && c <= 'F') ? (c - 'A' + 10)
+                    : (c >= 'a' && c <= 'f') ? (c - 'a' + 10) : -1;
+            if (d >= 0) { val = (val << 4) | d; nibbles++; }
+        }
+        return nibbles == 2 && (val & 0x02) != 0 && (val & 0x01) == 0;
     }
 
     // 3GPP LTE EARFCN

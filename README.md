@@ -7,11 +7,12 @@
 
 ## 功能
 
-- **Wi-Fi**：连接参数、多 AP 信号趋势跟踪（最多 6 个，带时间轴）、2.4G/5G/6G 信道频谱与推荐、高密度 AP 列表（按信号 / 锁定 SSID）、802.11k/v/r 与 QBSS 负载解析、室内热力图（支持户型图持久化与 IDW 插值）、漫游记录。
-- **蜂窝**：4G LTE / 5G NR（NSA/SA）主小区与邻区信号监测、双卡切换、频段与 TA 距离估算、基站切换记录。
-- **定位**：GNSS 星空图、多星座信噪比、卫星详情表、指南针朝向与航向、离线轨迹记录（支持 KML / GPX 导出）。
-- **设备**：SoC / 内存 / 电池 / 屏幕 / 网络接口信息，以及加速度、陀螺仪、磁力计、气压等传感器实时监测。
-- **工具**：射频计算器（FSPL、dBm/mW、信道/频点、EARFCN/NR-ARFCN）、快照记录、CSV / JSON / KML / GPX 导出、后台监测服务开关、诊断日志。
+- **Wi-Fi**：连接参数（含最大协商速率、Wi-Fi 7 MLD 及同 SSID 漫游余量与粘滞终端预警）、多 AP 实时左滚信号趋势图（最多 6 个，带时间轴）、自动定时扫描（3s/5s/15s/30s/手动）与系统扫描节流状态提示、2.4G/5G/6G 信道频谱与 CCI/ACI/OBSS 副信道重叠评分推荐、环境聚合汇总视图（8 维度统计与会话重置）、虚拟化 AP 列表（多维筛选与已备注/已跟踪快捷过滤、检出率与 60s 防闪烁统计、物理 AP 同设备分组、随机/本地 MAC 识别、802.11 配置缺陷徽章）、全屏 41 列 AP 详细表（默认启用「精简排障」预设，支持 4 套列预设与拖拽改列、表头点击升降序、MAC 格式切换、纯黑 OLED 底色、锁定选中行、单列复制与长按快捷菜单）、21 类 802.11 IE 解码（含 WPA3 RSNXE、Wi-Fi 6/7 BSS 着色冲突检测、Cisco CCX AP 名、Wi-Fi 7 EHT 静态打孔与 Wi-Fi 6 OBSS-PD 空间复用）与原始 IE 十六进制查看器、802.11mc Wi-Fi RTT 硬件测距、声学盖革寻源、双 AP 差异对比、实时射频事件与漫游流、单 AP 合成 802.11 Beacon `.pcap` 导出、室内热力图（户型图持久化与 IDW 插值）。
+- **蜂窝**：4G LTE / 5G NR（NSA/SA）主小区与虚拟化邻区列表监测、双卡切换、频段与 TA 距离估算、基站切换记录。
+- **定位**：GNSS 星空图、多星座信噪比、双频（L1/L5）卫星统计与平均 C/N0、首次定位耗时（TTFF）、离线基准点实测误差校验、虚拟化卫星详情表、指南针朝向与航向、离线轨迹记录（支持 KML / GPX 导出）。
+- **设备**：SoC / 内存 / 电池 / 屏幕 / 网络接口信息、本机 Wi-Fi 安全与硬件能力矩阵（Wi-Fi RTT / WPA3-SAE / SAE H2E / OWE / Suite-B / DPP），以及按子页按需启停的加速度、陀螺仪、磁力计、气压等传感器实时监测。
+- **工具**：射频计算器（FSPL、dBm/mW、信道/频点、EARFCN/NR-ARFCN）、快照记录、CSV / HTML / JSON / KML / GPX 导出、后台监测服务开关、诊断日志。
+- **交互**：Tab 跟手滑动切换、卡片长按重排持久化、底层真实数据时间戳刷新显示。
 
 ## 权限说明
 
@@ -41,6 +42,6 @@ export ANDROID_SDK=/path/to/android-sdk
 python3 tools/compress_oui.py /path/to/wireshark_manuf assets/oui.bin
 ```
 
-[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.3/iVViFi_v0.1.3.apk)
+[下载APK](https://github.com/ivevolution/iVViFi/releases/download/v0.1.5/iVViFi_v0.1.5.apk)
 
 **由AI协助完成开发**

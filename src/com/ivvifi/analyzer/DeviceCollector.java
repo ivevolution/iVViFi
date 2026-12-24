@@ -186,6 +186,13 @@ public final class DeviceCollector {
         if (wm != null) {
             try {
                 m.put("Wi-Fi 5GHz", wm.is5GHzBandSupported() ? "支持" : "不支持");
+                if (Build.VERSION.SDK_INT >= 28) {
+                    boolean rtt = ctx.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI_RTT);
+                    m.put("Wi-Fi RTT (11mc)", rtt ? "支持" : "不支持");
+                }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    Api29WifiCapsHelper.fill(wm, m);
+                }
                 if (Build.VERSION.SDK_INT >= 30) {
                     Api30WifiCapHelper.fillWifiCaps(wm, m);
                 }
@@ -272,9 +279,24 @@ public final class DeviceCollector {
             try {
                 m.put("Wi-Fi 6GHz", wm.is6GHzBandSupported() ? "支持" : "不支持");
                 m.put("Wi-Fi 6 (11ax)", wm.isWifiStandardSupported(6) ? "支持" : "不支持");
+                if (Build.VERSION.SDK_INT >= 31) {
+                    m.put("WPA3-SAE H2E", wm.isWpa3SaeH2eSupported() ? "支持" : "不支持");
+                }
                 if (Build.VERSION.SDK_INT >= 33) {
                     m.put("Wi-Fi 7 (11be)", wm.isWifiStandardSupported(8) ? "支持" : "不支持");
                 }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static final class Api29WifiCapsHelper {
+        static void fill(WifiManager wm, Map<String, String> m) {
+            if (Build.VERSION.SDK_INT < 29 || wm == null) return;
+            try {
+                m.put("WPA3-SAE", wm.isWpa3SaeSupported() ? "支持" : "不支持");
+                m.put("Enhanced Open (OWE)", wm.isEnhancedOpenSupported() ? "支持" : "不支持");
+                m.put("WPA3 Suite-B", wm.isWpa3SuiteBSupported() ? "支持" : "不支持");
+                m.put("Easy Connect (DPP)", wm.isEasyConnectSupported() ? "支持" : "不支持");
             } catch (Throwable ignored) {}
         }
     }
