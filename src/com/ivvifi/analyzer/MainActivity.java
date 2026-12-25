@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
         super.onResume(); resumed = true;
         if (!initialized) return;
         try {
+            if (wifiCollector != null) wifiCollector.refreshNetworkCallbackIfNeeded();
             if (hasLocationPerm() && gnssPage != null) gnssPage.startGnssUpdates();
             if (devicePage != null) devicePage.setSensorsActive(activeTab == 3); if (gnssPage != null) gnssPage.setCompassActive(activeTab == 2);
             paused = ApLiveStore.isPaused(); if (pauseBtn != null) { pauseBtn.setText(paused ? "继续" : "暂停"); pauseBtn.setBackground(UiKit.roundedBg(this, paused ? RFMath.COLOR_FAIR : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6)); pauseBtn.setTextColor(paused ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY); }
@@ -207,10 +208,11 @@ public class MainActivity extends Activity {
     private void initPageControllers() {
         wifiPage = new WifiPageController(this, new WifiPageController.Host() {
             @Override public void onRequestPickFloorplan() { openFloorplanPicker(); }
+            @Override public void onRequestPermissions() { requestNeededPermissions(); }
             @Override public void onTriggerWifiScan() {
                 bgExecutor.execute(() -> {
                     boolean ok = wifiCollector.triggerScan();
-                    mainHandler.post(() -> toast(ok ? "正在扫描" : "扫描受限，已刷新缓存"));
+                    mainHandler.post(() -> { toast(ok ? "正在扫描" : "扫描受限，已刷新缓存"); triggerBackgroundPoll(true); });
                 });
             }
         });
@@ -352,10 +354,8 @@ public class MainActivity extends Activity {
         } catch (Throwable t) { toast("分享失败: " + t.getMessage()); }
     }
     private void openFloorplanPicker() {
-        try {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-            startActivityForResult(i, REQ_PICK_FLOORPLAN);
-        } catch (Throwable t) { toast("无法打开图片选择器"); }
+        try { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_PICK_FLOORPLAN); }
+        catch (Throwable t) { toast("无法打开图片选择器"); }
     }
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -379,9 +379,9 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMS && initialized) {
             try {
+                if (wifiCollector != null) { wifiCollector.refreshNetworkCallbackIfNeeded(); bgExecutor.execute(() -> wifiCollector.triggerScan()); }
                 if (hasLocationPerm() && gnssPage != null) gnssPage.startGnssUpdates();
-                cellularCollector.registerListeners(bgExecutor);
-                cellPage.updateSimSlots(cellularCollector.getActiveSims(), cellularCollector.getSelectedSubId());
+                cellularCollector.registerListeners(bgExecutor); cellPage.updateSimSlots(cellularCollector.getActiveSims(), cellularCollector.getSelectedSubId());
                 triggerBackgroundPoll(false);
             } catch (Throwable t) { DiagLog.warn("Perm", "权限回调刷新异常", t); }
         }

@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -52,6 +53,7 @@ public class WifiPageController {
     public interface Host {
         void onRequestPickFloorplan();
         void onTriggerWifiScan();
+        void onRequestPermissions();
     }
 
     private final Context ctx;
@@ -63,6 +65,10 @@ public class WifiPageController {
     private final List<View> subTabPanels = new ArrayList<>();
 
     // Sub 0: 概览 (主要参数 -> 信号趋势 -> 信道 -> AP列表)
+    private LinearLayout accessBannerCard;
+    private TextView accessBannerTv;
+    private Button accessPrimaryBtn;
+    private Button accessSecondaryBtn;
     private UiKit.KvTableHelper connKv;
     private Button connDetailBtn;
     private TextView connDiagTv;
@@ -214,6 +220,28 @@ public class WifiPageController {
     private View buildUnifiedOverviewPanel() {
         LinearLayout ll = new LinearLayout(ctx);
         ll.setOrientation(LinearLayout.VERTICAL);
+
+        // 0. 定位权限/服务异常诊断提示条（正常时隐藏）
+        accessBannerCard = UiKit.card(ctx);
+        accessBannerCard.setBackground(UiKit.roundedBg(ctx, 0xFF2B2111, 0xFFB45309, 8));
+        accessBannerTv = new TextView(ctx);
+        accessBannerTv.setTextColor(0xFFFDE68A);
+        accessBannerTv.setTextSize(12f);
+        accessBannerTv.setLineSpacing(UiKit.dp(ctx, 2), 1.05f);
+        accessBannerCard.addView(accessBannerTv);
+        LinearLayout bannerBtnRow = new LinearLayout(ctx);
+        bannerBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bRowLp.topMargin = UiKit.dp(ctx, 6);
+        bannerBtnRow.setLayoutParams(bRowLp);
+        accessPrimaryBtn = UiKit.chipButton(ctx, "", true);
+        accessSecondaryBtn = UiKit.chipButton(ctx, "", false);
+        bannerBtnRow.addView(accessPrimaryBtn);
+        bannerBtnRow.addView(accessSecondaryBtn);
+        accessBannerCard.addView(bannerBtnRow);
+        accessBannerCard.setVisibility(View.GONE);
+        ll.addView(accessBannerCard);
 
         // 1. 主要参数
         LinearLayout connCard = UiKit.card(ctx);
@@ -1015,6 +1043,7 @@ public class WifiPageController {
     }
 
     private void renderConnectionInfo() {
+        updateAccessBanner();
         Models.WifiConnectionInfo c = latestConn;
         if (!c.connected) {
             if (connDetailBtn != null) connDetailBtn.setVisibility(View.GONE);
@@ -1070,8 +1099,12 @@ public class WifiPageController {
             activeKeys.add("AP 型号");
         }
 
-        connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
-                RFMath.wifiRssiColor(c.rssiDbm));
+        if (c.rssiDbm > -127) {
+            connKv.set("信号", c.rssiDbm + " dBm (" + RFMath.wifiSignalQualityPercent(c.rssiDbm) + "%)",
+                    RFMath.wifiRssiColor(c.rssiDbm));
+        } else {
+            connKv.set("信号", "--", RFMath.COLOR_MUTED);
+        }
         activeKeys.add("信号");
         if (hasFluct) {
             connKv.set("信号波动\n(Min/Avg/Max)",
@@ -1132,7 +1165,11 @@ public class WifiPageController {
             activeKeys.add("802.11mc RTT");
         }
 
-        connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
+        if (c.channel > 0) {
+            connKv.set("同频干扰", coCh + " 个", coCh <= 2 ? RFMath.COLOR_EXCELLENT : RFMath.COLOR_POOR);
+        } else {
+            connKv.set("同频干扰", "--", RFMath.COLOR_MUTED);
+        }
         activeKeys.add("同频干扰");
         int utilPct = c.channelUtilPct >= 0 ? c.channelUtilPct : (cap != null ? cap.channelUtilPct : -1);
         int staCnt = c.stationCount >= 0 ? c.stationCount : (cap != null ? cap.stationCount : -1);
@@ -1199,6 +1236,65 @@ public class WifiPageController {
             sb.append("11r");
         }
         return sb.length() > 0 ? ("802." + sb) : "";
+    }
+
+    private void updateAccessBanner() {
+        if (accessBannerCard == null || accessBannerTv == null) return;
+        boolean wifiOn = true;
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) wifiOn = wm.isWifiEnabled();
+        } catch (Throwable ignored) {}
+        WifiCollector.WifiAccessState st = WifiCollector.diagnoseAccess(ctx, wifiOn);
+        Models.WifiConnectionInfo c = latestConn;
+        boolean connRedacted = c != null && c.connected
+                && ("--".equals(c.bssid) || (c.ssid != null && c.ssid.startsWith("需")) || "系统限制读取 SSID".equals(c.ssid));
+        boolean emptyScans = latestAps == null || latestAps.isEmpty();
+
+        if (!st.hasFineLocation) {
+            accessBannerTv.setText(st.hasCoarseOnly
+                    ? "当前仅授予了「大致/模糊位置」，Android 12+ 扫描 Wi-Fi 与读取 SSID 必须开启「精确位置」。"
+                    : "未授予「精确定位」权限，无法扫描周围 AP 或读取完整 Wi-Fi 连接信息。");
+            accessPrimaryBtn.setText(st.hasCoarseOnly ? "申请精确位置" : "授予权限");
+            accessPrimaryBtn.setVisibility(View.VISIBLE);
+            accessPrimaryBtn.setOnClickListener(v -> { if (host != null) host.onRequestPermissions(); });
+            accessSecondaryBtn.setText("应用权限设置");
+            accessSecondaryBtn.setVisibility(View.VISIBLE);
+            accessSecondaryBtn.setOnClickListener(v -> openAppSettings());
+            accessBannerCard.setVisibility(View.VISIBLE);
+        } else if (!st.locationServiceEnabled) {
+            accessBannerTv.setText("系统「位置信息」总开关未开启。即使已授予定位权限，Android 仍会拦截 Wi-Fi 扫描与 SSID 读取。");
+            accessPrimaryBtn.setText("开启位置信息");
+            accessPrimaryBtn.setVisibility(View.VISIBLE);
+            accessPrimaryBtn.setOnClickListener(v -> openLocationSettings());
+            accessSecondaryBtn.setVisibility(View.GONE);
+            accessBannerCard.setVisibility(View.VISIBLE);
+        } else if (st.wifiEnabled && (emptyScans || connRedacted)) {
+            accessBannerTv.setText("已授予定位权限且位置服务已开启，但系统仍未返回 AP/SSID。MIUI 等系统请检查：应用权限中已开启「精确位置」、关闭「空白通行证/模糊定位」，并开启系统「WLAN 扫描」。");
+            accessPrimaryBtn.setText("应用权限设置");
+            accessPrimaryBtn.setVisibility(View.VISIBLE);
+            accessPrimaryBtn.setOnClickListener(v -> openAppSettings());
+            accessSecondaryBtn.setText("重新扫描");
+            accessSecondaryBtn.setVisibility(View.VISIBLE);
+            accessSecondaryBtn.setOnClickListener(v -> { if (host != null) host.onTriggerWifiScan(); });
+            accessBannerCard.setVisibility(View.VISIBLE);
+        } else {
+            accessBannerCard.setVisibility(View.GONE);
+        }
+    }
+
+    private void openLocationSettings() {
+        try {
+            ctx.startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+        } catch (Throwable ignored) {}
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", ctx.getPackageName(), null));
+            ctx.startActivity(i);
+        } catch (Throwable ignored) {}
     }
 
     public static boolean isDisplayableVendor(String vendor) {

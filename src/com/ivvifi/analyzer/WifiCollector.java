@@ -1,10 +1,13 @@
 package com.ivvifi.analyzer;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.net.ConnectivityManager;
 import android.net.DhcpInfo;
 import android.net.LinkAddress;
@@ -152,6 +155,142 @@ public class WifiCollector {
                 wifiNetCallback = null;
             }
         } catch (Throwable ignored) {}
+        callbackWifiInfo = null;
+    }
+
+    public static final class WifiAccessState {
+        public boolean wifiEnabled;
+        public boolean hasFineLocation;
+        public boolean hasCoarseOnly;
+        public boolean hasNearbyWifi;
+        public boolean locationServiceEnabled;
+    }
+
+    public static WifiAccessState diagnoseAccess(Context ctx, boolean wifiEnabled) {
+        WifiAccessState st = new WifiAccessState();
+        st.wifiEnabled = wifiEnabled;
+        if (ctx == null) return st;
+        try {
+            st.hasFineLocation = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean coarse = ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED;
+            st.hasCoarseOnly = coarse && !st.hasFineLocation;
+            st.hasNearbyWifi = Build.VERSION.SDK_INT < 33
+                    || ctx.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES")
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {}
+        st.locationServiceEnabled = isLocationServiceEnabled(ctx);
+        return st;
+    }
+
+    public static boolean isLocationServiceEnabled(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return false;
+            if (Build.VERSION.SDK_INT >= 28) {
+                return Api28LocationHelper.isLocationEnabled(lm);
+            }
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                    || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static boolean isPlaceholderBssid(String bssid) {
+        if (bssid == null) return true;
+        String b = bssid.trim();
+        return b.isEmpty() || "00:00:00:00:00:00".equals(b) || "02:00:00:00:00:00".equals(b);
+    }
+
+    public static String stripSsidQuotes(String raw) {
+        if (raw == null) return "";
+        if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length() >= 2) {
+            return raw.substring(1, raw.length() - 1);
+        }
+        return raw;
+    }
+
+    public static boolean isUnknownSsid(String raw) {
+        String s = stripSsidQuotes(raw).trim();
+        return s.isEmpty() || "<unknown ssid>".equalsIgnoreCase(s);
+    }
+
+    public static int scoreWifiInfo(WifiInfo wi) {
+        if (wi == null) return -1;
+        int score = 0;
+        if (!isPlaceholderBssid(wi.getBSSID())) score += 4;
+        if (!isUnknownSsid(wi.getSSID())) score += 4;
+        if (wi.getRssi() > -127) score += 2;
+        if (wi.getFrequency() > 0) score += 1;
+        if (wi.getLinkSpeed() > 0) score += 1;
+        return score;
+    }
+
+    public static boolean isRedactedWifiInfo(WifiInfo wi) {
+        if (wi == null) return true;
+        return isPlaceholderBssid(wi.getBSSID()) || isUnknownSsid(wi.getSSID()) || wi.getRssi() <= -127;
+    }
+
+    public void refreshNetworkCallbackIfNeeded() {
+        if (!registered || cm == null || Build.VERSION.SDK_INT < 31) return;
+        if (callbackWifiInfo != null && !isRedactedWifiInfo(callbackWifiInfo)) return;
+        try {
+            if (wifiNetCallback != null) {
+                cm.unregisterNetworkCallback(wifiNetCallback);
+                wifiNetCallback = null;
+            }
+            callbackWifiInfo = null;
+            wifiNetCallback = Api31WifiHelper.registerNetworkCallback(cm, new Api31WifiHelper.WifiInfoSink() {
+                @Override
+                public void onWifiInfo(WifiInfo info) {
+                    callbackWifiInfo = info;
+                }
+            });
+        } catch (Throwable t) {
+            DiagLog.warn("WiFi", "重建 API31 NetworkCallback 失败", t);
+        }
+    }
+
+    private boolean isActiveNetworkWifi() {
+        if (cm == null) return false;
+        try {
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @SuppressWarnings("deprecation")
+    private WifiInfo resolveBestWifiInfo() {
+        WifiInfo best = callbackWifiInfo;
+        int bestScore = scoreWifiInfo(best);
+        if (best == null || isRedactedWifiInfo(best)) {
+            if (wm != null) {
+                try {
+                    WifiInfo direct = wm.getConnectionInfo();
+                    int s = scoreWifiInfo(direct);
+                    if (s > bestScore) {
+                        best = direct;
+                        bestScore = s;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (Build.VERSION.SDK_INT >= 31 && cm != null && (best == null || isRedactedWifiInfo(best))) {
+                WifiInfo capWi = Api31WifiHelper.getActiveWifiInfo(cm);
+                int s = scoreWifiInfo(capWi);
+                if (s > bestScore) {
+                    best = capWi;
+                }
+            }
+        }
+        return best;
     }
 
     public boolean isWifiEnabled() {
@@ -193,11 +332,10 @@ public class WifiCollector {
     public String getConnectedBssid() {
         if (wm == null) return "";
         try {
-            WifiInfo wi = callbackWifiInfo;
-            if (wi == null) wi = wm.getConnectionInfo();
+            WifiInfo wi = resolveBestWifiInfo();
             if (wi == null) return "";
             String bssid = wi.getBSSID();
-            if (bssid == null || "00:00:00:00:00:00".equals(bssid)) return "";
+            if (isPlaceholderBssid(bssid)) return "";
             return bssid.toUpperCase(Locale.US);
         } catch (Throwable t) {
             return "";
@@ -454,30 +592,40 @@ public class WifiCollector {
         Models.WifiConnectionInfo info = new Models.WifiConnectionInfo();
         if (wm == null) return info;
         try {
-            WifiInfo wi = callbackWifiInfo;
-            if (wi == null) {
-                wi = wm.getConnectionInfo();
+            boolean activeWifi = isActiveNetworkWifi();
+            WifiInfo wi = resolveBestWifiInfo();
+            if (wi == null) return info;
+            boolean badBssid = isPlaceholderBssid(wi.getBSSID());
+            int rawRssi = wi.getRssi();
+            int rawFreq = wi.getFrequency();
+            int rawSpeed = wi.getLinkSpeed();
+            if (!activeWifi && badBssid && rawRssi <= -127 && rawSpeed <= 0 && rawFreq <= 0) {
+                return info;
             }
-            if (wi == null || (wi.getNetworkId() == -1 && wi.getRssi() <= -127)) {
-                if (wi == null || wi.getBSSID() == null || "00:00:00:00:00:00".equals(wi.getBSSID())) {
-                    return info;
+            if (wi.getNetworkId() == -1 && rawRssi <= -127 && !activeWifi && rawSpeed <= 0) {
+                return info;
+            }
+            String rawSsid = stripSsidQuotes(wi.getSSID());
+            if ("<unknown ssid>".equalsIgnoreCase(rawSsid)) {
+                WifiAccessState st = diagnoseAccess(this.ctx, isWifiEnabled());
+                if (!st.hasFineLocation) {
+                    rawSsid = st.hasCoarseOnly ? "需授予精确位置权限" : "需授予定位权限";
+                } else if (!st.locationServiceEnabled) {
+                    rawSsid = "需开启系统位置信息";
+                } else {
+                    rawSsid = "系统限制读取 SSID";
                 }
             }
-            String rawSsid = wi.getSSID();
-            if (rawSsid != null && rawSsid.startsWith("\"") && rawSsid.endsWith("\"") && rawSsid.length() >= 2) {
-                rawSsid = rawSsid.substring(1, rawSsid.length() - 1);
-            }
-            if ("<unknown ssid>".equalsIgnoreCase(rawSsid)) rawSsid = "需开启定位服务";
 
             info.connected = true;
             info.ssid = (rawSsid == null || rawSsid.isEmpty()) ? "<隐藏网络>" : rawSsid;
-            info.bssid = wi.getBSSID() != null ? wi.getBSSID().toUpperCase(Locale.US) : "--";
-            info.vendor = RFMath.lookupOuiVendor(info.bssid);
-            info.rssiDbm = wi.getRssi();
-            info.frequencyMHz = wi.getFrequency();
-            info.channel = RFMath.wifiFreqToChannel(info.frequencyMHz);
-            info.band = RFMath.wifiBandLabel(info.frequencyMHz);
-            info.linkSpeedMbps = Math.max(0, wi.getLinkSpeed());
+            info.bssid = badBssid ? "--" : wi.getBSSID().toUpperCase(Locale.US);
+            info.vendor = badBssid ? "" : RFMath.lookupOuiVendor(info.bssid);
+            info.rssiDbm = rawRssi;
+            info.frequencyMHz = rawFreq > 0 ? rawFreq : 0;
+            info.channel = info.frequencyMHz > 0 ? RFMath.wifiFreqToChannel(info.frequencyMHz) : 0;
+            info.band = info.frequencyMHz > 0 ? RFMath.wifiBandLabel(info.frequencyMHz) : "--";
+            info.linkSpeedMbps = Math.max(0, rawSpeed);
             if (Build.VERSION.SDK_INT >= 29) {
                 info.txLinkSpeedMbps = Api29WifiHelper.getTxLinkSpeed(wi, info.linkSpeedMbps);
                 info.rxLinkSpeedMbps = Api29WifiHelper.getRxLinkSpeed(wi, info.linkSpeedMbps);
@@ -489,8 +637,10 @@ public class WifiCollector {
                 info.standard = Api30WifiHelper.getWifiInfoStandard(wi);
                 info.maxSupportedTxMbps = Api30WifiHelper.getMaxSupportedTxMbps(wi);
                 info.maxSupportedRxMbps = Api30WifiHelper.getMaxSupportedRxMbps(wi);
-            } else {
+            } else if (info.frequencyMHz > 0) {
                 info.standard = info.frequencyMHz >= 5000 ? "802.11a/n/ac" : "802.11b/g/n";
+            } else {
+                info.standard = "--";
             }
 
             if (Build.VERSION.SDK_INT >= 33) {
@@ -628,7 +778,14 @@ public class WifiCollector {
                 + ((ip >> 16) & 0xFF) + "." + ((ip >> 24) & 0xFF);
     }
 
-    // API 29-33 helpers
+    // API 28-33 helpers
+
+    private static final class Api28LocationHelper {
+        static boolean isLocationEnabled(LocationManager lm) {
+            if (Build.VERSION.SDK_INT < 28 || lm == null) return false;
+            try { return lm.isLocationEnabled(); } catch (Throwable t) { return false; }
+        }
+    }
 
     private static final class Api29WifiHelper {
         static int getTxLinkSpeed(WifiInfo wi, int fallback) {
@@ -777,6 +934,20 @@ public class WifiCollector {
             };
             cm.registerNetworkCallback(req, cb);
             return cb;
+        }
+
+        static WifiInfo getActiveWifiInfo(ConnectivityManager cm) {
+            if (Build.VERSION.SDK_INT < 31 || cm == null) return null;
+            try {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return null;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null;
+                TransportInfo ti = caps.getTransportInfo();
+                return (ti instanceof WifiInfo) ? (WifiInfo) ti : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
     }
 

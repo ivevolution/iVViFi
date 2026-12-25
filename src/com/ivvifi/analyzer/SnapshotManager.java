@@ -235,14 +235,14 @@ public class SnapshotManager {
     }
 
     public static String getAppVersion(Context ctx) {
-        if (ctx == null) return "0.1.6";
+        if (ctx == null) return "0.1.7";
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
                 return pi.versionName;
             }
         } catch (Throwable ignored) {}
-        return "0.1.6";
+        return "0.1.7";
     }
 
     public static String xmlEsc(String s) {
