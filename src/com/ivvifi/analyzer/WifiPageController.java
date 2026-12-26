@@ -90,11 +90,22 @@ public class WifiPageController {
     private boolean showFullChannelRating = false;
 
     // AP Table controls: 0=信号, 1=SSID, 2=AP (strongest per SSID)
+    private static final String PREF_UI = "ivvifi_ui_prefs";
+    private static final String KEY_AP_LIST_COMPACT = "ap_list_compact_v1";
+    // Compact single-row column widths (dp), calibrated to character counts & glyph widths
+    static final int[] COMPACT_COL_DP = { 96, 102, 30, 34, 38, 32, 36, 58, 56 };
+    private static final int COMPACT_ROW_HEIGHT_DP = 18;
+    private static final int STANDARD_ROW_HEIGHT_DP = 44;
+
     private int apSortMode = 0;
     private boolean showVendorInApList = false;
+    private boolean compactApList = false;
     private boolean listShow24 = true, listShow56 = true;
     private Button btnSortRssi, btnSortSsid, btnSortAp;
-    private Button btnList24, btnList56, btnListFilter;
+    private Button btnList24, btnList56, btnListFilter, btnListCompact;
+    private HorizontalScrollView apTableHsv;
+    private LinearLayout apTableHeaderHost;
+    private TextView apHdrBssidTv;
     private boolean filterPanelVisible = false;
     private String filterKeyword = "";
     private int filterSec = 0; // 0=全部, 1=开放, 2=WPA2, 3=WPA3
@@ -451,6 +462,18 @@ public class WifiPageController {
             updateFilterButtonUi();
         });
         ctrlRow.addView(btnListFilter);
+        compactApList = ctx.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AP_LIST_COMPACT, false);
+        btnListCompact = UiKit.chipButton(ctx, "紧凑", compactApList);
+        btnListCompact.setOnClickListener(v -> {
+            compactApList = !compactApList;
+            ctx.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE).edit()
+                    .putBoolean(KEY_AP_LIST_COMPACT, compactApList).apply();
+            updateCompactButtonUi();
+            applyApListLayoutMode();
+        });
+        updateCompactButtonUi();
+        ctrlRow.addView(btnListCompact);
         Button btnSummary = UiKit.chipButton(ctx, "汇总", false);
         btnSummary.setOnClickListener(v -> WifiSummaryDialog.show(ctx, latestAps, () -> {
             forceOverviewRefresh = true;
@@ -481,9 +504,6 @@ public class WifiPageController {
         apFilterPanel = buildApFilterPanel();
         listCard.addView(apFilterPanel);
 
-        // AP table header
-        listCard.addView(buildApTableHeader());
-
         apEmptyTv = new TextView(ctx);
         apEmptyTv.setText("未发现热点（需开启定位权限）");
         apEmptyTv.setTextColor(UiKit.TEXT_SUB);
@@ -492,11 +512,25 @@ public class WifiPageController {
         apEmptyTv.setVisibility(View.GONE);
         listCard.addView(apEmptyTv);
 
+        apTableHsv = new HorizontalScrollView(ctx);
+        apTableHsv.setHorizontalScrollBarEnabled(false);
+        apTableHsv.setFillViewport(true);
+        LinearLayout apTableWrap = new LinearLayout(ctx);
+        apTableWrap.setOrientation(LinearLayout.VERTICAL);
+
+        apTableHeaderHost = new LinearLayout(ctx);
+        apTableHeaderHost.setOrientation(LinearLayout.VERTICAL);
+        apTableHeaderHost.addView(buildApTableHeader());
+        apTableWrap.addView(apTableHeaderHost);
+
         apListContainer = new LinearLayout(ctx);
         apListContainer.setOrientation(LinearLayout.VERTICAL);
-        listCard.addView(apListContainer);
+        apTableWrap.addView(apListContainer);
+        apTableHsv.addView(apTableWrap);
+        listCard.addView(apTableHsv);
+
         apVirtualList = new UiKit.VirtualListHelper<>(
-                ctx, apListContainer, UiKit.dp(ctx, 44),
+                ctx, apListContainer, UiKit.dp(ctx, compactApList ? COMPACT_ROW_HEIGHT_DP : STANDARD_ROW_HEIGHT_DP),
                 new UiKit.VirtualListHelper.Adapter<Models.WifiApInfo, ApRowHolder>() {
                     @Override public ApRowHolder createHolder(ViewGroup parent) { return createApRowHolder(); }
                     @Override public View getRootView(ApRowHolder h) { return h.wrapper; }
@@ -507,6 +541,9 @@ public class WifiPageController {
                     }
                     @Override public void unbindHolder(ApRowHolder h) { h.boundAp = null; }
                 });
+        if (compactApList) {
+            apVirtualList.reconfigure(UiKit.dp(ctx, COMPACT_ROW_HEIGHT_DP), true);
+        }
         ll.addView(listCard);
 
         UiKit.CardOrderHelper order = new UiKit.CardOrderHelper(ctx, "wifi_overview", ll);
@@ -523,16 +560,75 @@ public class WifiPageController {
     private LinearLayout buildApTableHeader() {
         LinearLayout hdr = new LinearLayout(ctx);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        hdr.setBaselineAligned(false);
         hdr.setBackgroundColor(UiKit.BG_ELEVATED);
-        int p = UiKit.dp(ctx, 5);
-        hdr.setPadding(p, p, p, p);
-        apHdrCol1Tv = tableCell("SSID / BSSID", 2.15f, Gravity.START, UiKit.TEXT_SUB, 10f, true);
+        apHdrBssidTv = null;
+        if (!compactApList) {
+            int p = UiKit.dp(ctx, 5);
+            hdr.setPadding(p, p, p, p);
+            apHdrCol1Tv = tableCell(showVendorInApList ? "SSID / 厂商" : "SSID / BSSID", 2.15f, Gravity.START, UiKit.TEXT_SUB, 10f, true);
+            hdr.addView(apHdrCol1Tv);
+            hdr.addView(tableCell("信道", 0.65f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
+            hdr.addView(tableCell("频率", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
+            hdr.addView(tableCell("RSSI", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
+            hdr.addView(tableCell("协议", 1.1f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
+            return hdr;
+        }
+        int ph = UiKit.dp(ctx, 3);
+        int pv = UiKit.dp(ctx, 4);
+        hdr.setPadding(ph, pv, ph, pv);
+        apHdrCol1Tv = fixedTableCell("SSID", COMPACT_COL_DP[0], Gravity.START, UiKit.TEXT_SUB, 9.5f, true);
+        apHdrBssidTv = fixedTableCell(showVendorInApList ? "厂商" : "BSSID", COMPACT_COL_DP[1], Gravity.START, UiKit.TEXT_SUB, 9.5f, true);
         hdr.addView(apHdrCol1Tv);
-        hdr.addView(tableCell("信道", 0.65f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("频率", 0.85f, Gravity.CENTER, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("RSSI", 0.65f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
-        hdr.addView(tableCell("协议", 1.1f, Gravity.END, UiKit.TEXT_SUB, 10f, true));
+        hdr.addView(apHdrBssidTv);
+        hdr.addView(fixedTableCell("信道", COMPACT_COL_DP[2], Gravity.CENTER, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("频宽", COMPACT_COL_DP[3], Gravity.CENTER, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("频率", COMPACT_COL_DP[4], Gravity.CENTER, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("频段", COMPACT_COL_DP[5], Gravity.CENTER, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("RSSI", COMPACT_COL_DP[6], Gravity.END, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("协议", COMPACT_COL_DP[7], Gravity.END, UiKit.TEXT_SUB, 9.5f, true));
+        hdr.addView(fixedTableCell("特性", COMPACT_COL_DP[8], Gravity.END, UiKit.TEXT_SUB, 9.5f, true));
         return hdr;
+    }
+
+    private TextView fixedTableCell(String text, int widthDp, int gravity, int color, float sp, boolean bold) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(sp);
+        if (bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(gravity | Gravity.CENTER_VERTICAL);
+        tv.setMaxLines(2);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        int pad = UiKit.dp(ctx, 2);
+        tv.setPadding(pad, 0, pad, 0);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(ctx, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT));
+        return tv;
+    }
+
+    private void updateCompactButtonUi() {
+        if (btnListCompact == null) return;
+        btnListCompact.setText(compactApList ? "紧凑" : "标准");
+        btnListCompact.setTextColor(compactApList ? UiKit.BG_DARK : UiKit.TEXT_PRIMARY);
+        btnListCompact.setTypeface(compactApList ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        btnListCompact.setBackground(UiKit.roundedBg(ctx,
+                compactApList ? UiKit.ACCENT_CYAN : UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 6));
+    }
+
+    private void applyApListLayoutMode() {
+        if (apTableHeaderHost != null) {
+            apTableHeaderHost.removeAllViews();
+            apTableHeaderHost.addView(buildApTableHeader());
+        }
+        if (apTableHsv != null) {
+            apTableHsv.scrollTo(0, 0);
+        }
+        if (apVirtualList != null) {
+            apVirtualList.reconfigure(
+                    UiKit.dp(ctx, compactApList ? COMPACT_ROW_HEIGHT_DP : STANDARD_ROW_HEIGHT_DP),
+                    compactApList);
+        }
     }
 
     private LinearLayout buildApFilterPanel() {
@@ -670,7 +766,7 @@ public class WifiPageController {
         tv.setTextColor(color);
         tv.setTextSize(sp);
         tv.setTypeface(Typeface.MONOSPACE, bold ? Typeface.BOLD : Typeface.NORMAL);
-        tv.setGravity(gravity);
+        tv.setGravity(gravity | Gravity.CENTER_VERTICAL);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
@@ -703,7 +799,9 @@ public class WifiPageController {
     private void onSortChipClicked(int mode) {
         if (apSortMode == mode) {
             showVendorInApList = !showVendorInApList;
-            if (apHdrCol1Tv != null) {
+            if (compactApList) {
+                if (apHdrBssidTv != null) apHdrBssidTv.setText(showVendorInApList ? "厂商" : "BSSID");
+            } else if (apHdrCol1Tv != null) {
                 apHdrCol1Tv.setText(showVendorInApList ? "SSID / 厂商" : "SSID / BSSID");
             }
         } else {
@@ -1444,6 +1542,9 @@ public class WifiPageController {
     }
 
     private ApRowHolder createApRowHolder() {
+        if (compactApList) {
+            return createCompactApRowHolder();
+        }
         LinearLayout wrapper = new LinearLayout(ctx);
         wrapper.setOrientation(LinearLayout.VERTICAL);
 
@@ -1456,6 +1557,7 @@ public class WifiPageController {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
         row.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         int ph = UiKit.dp(ctx, 5);
         int pv = UiKit.dp(ctx, 4);
@@ -1464,6 +1566,7 @@ public class WifiPageController {
         // Col 1: SSID + BSSID
         LinearLayout c1 = new LinearLayout(ctx);
         c1.setOrientation(LinearLayout.VERTICAL);
+        c1.setGravity(Gravity.CENTER_VERTICAL);
         c1.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2.15f));
         TextView tSsid = new TextView(ctx);
         tSsid.setTextSize(11f);
@@ -1482,6 +1585,7 @@ public class WifiPageController {
         // Col 2: Channel / BW
         LinearLayout c2 = new LinearLayout(ctx);
         c2.setOrientation(LinearLayout.VERTICAL);
+        c2.setGravity(Gravity.CENTER_VERTICAL);
         c2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
         TextView tCh = new TextView(ctx);
         tCh.setTextColor(UiKit.ACCENT_CYAN);
@@ -1499,6 +1603,7 @@ public class WifiPageController {
         // Col 3: Center Frequency / Band
         LinearLayout cFreq = new LinearLayout(ctx);
         cFreq.setOrientation(LinearLayout.VERTICAL);
+        cFreq.setGravity(Gravity.CENTER_VERTICAL);
         cFreq.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f));
         TextView tFreq = new TextView(ctx);
         tFreq.setTextColor(UiKit.TEXT_PRIMARY);
@@ -1516,6 +1621,7 @@ public class WifiPageController {
         // Col 4: RSSI
         LinearLayout c3 = new LinearLayout(ctx);
         c3.setOrientation(LinearLayout.VERTICAL);
+        c3.setGravity(Gravity.CENTER_VERTICAL);
         c3.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f));
         TextView tRssi = new TextView(ctx);
         tRssi.setTextSize(11.5f);
@@ -1533,6 +1639,7 @@ public class WifiPageController {
         // Col 5: Circled Standard + Security / 11kvr + QBSS
         LinearLayout c4 = new LinearLayout(ctx);
         c4.setOrientation(LinearLayout.VERTICAL);
+        c4.setGravity(Gravity.CENTER_VERTICAL);
         c4.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
         TextView tSec = new TextView(ctx);
         tSec.setTextColor(UiKit.TEXT_PRIMARY);
@@ -1563,10 +1670,75 @@ public class WifiPageController {
         return h;
     }
 
+    private TextView compactRowCell(int widthDp, int gravity, int color, float sp, Typeface tf, int maxLines) {
+        TextView tv = new TextView(ctx);
+        if (color != 0) tv.setTextColor(color);
+        tv.setTextSize(sp);
+        if (tf != null) tv.setTypeface(tf);
+        tv.setIncludeFontPadding(false);
+        tv.setGravity(gravity | Gravity.CENTER_VERTICAL);
+        tv.setMaxLines(maxLines);
+        if (maxLines == 1) {
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        int pad = UiKit.dp(ctx, 2);
+        tv.setPadding(pad, 0, pad, 0);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(ctx, widthDp), ViewGroup.LayoutParams.WRAP_CONTENT));
+        return tv;
+    }
+
+    private ApRowHolder createCompactApRowHolder() {
+        LinearLayout wrapper = new LinearLayout(ctx);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+
+        View sep = new View(ctx);
+        sep.setBackgroundColor(UiKit.BORDER_COLOR);
+        sep.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 1)));
+        sep.setVisibility(View.GONE);
+        wrapper.addView(sep);
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int ph = UiKit.dp(ctx, 3);
+        int pv = UiKit.dp(ctx, 1);
+        row.setPadding(ph, pv, ph, pv);
+
+        TextView tSsid = compactRowCell(COMPACT_COL_DP[0], Gravity.START, 0, 10f, Typeface.DEFAULT_BOLD, Integer.MAX_VALUE);
+        TextView tBssid = compactRowCell(COMPACT_COL_DP[1], Gravity.START, UiKit.TEXT_SUB, 8.5f, Typeface.MONOSPACE, Integer.MAX_VALUE);
+        TextView tCh = compactRowCell(COMPACT_COL_DP[2], Gravity.CENTER, UiKit.ACCENT_CYAN, 9.5f, Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), 1);
+        TextView tBw = compactRowCell(COMPACT_COL_DP[3], Gravity.CENTER, UiKit.TEXT_SUB, 9f, Typeface.MONOSPACE, 1);
+        TextView tFreq = compactRowCell(COMPACT_COL_DP[4], Gravity.CENTER, UiKit.TEXT_PRIMARY, 9.5f, Typeface.MONOSPACE, 1);
+        TextView tBand = compactRowCell(COMPACT_COL_DP[5], Gravity.CENTER, UiKit.TEXT_SUB, 9f, Typeface.MONOSPACE, 1);
+        TextView tRssi = compactRowCell(COMPACT_COL_DP[6], Gravity.END, 0, 10f, Typeface.create(Typeface.MONOSPACE, Typeface.BOLD), 1);
+        TextView tSec = compactRowCell(COMPACT_COL_DP[7], Gravity.END, UiKit.TEXT_PRIMARY, 9f, Typeface.MONOSPACE, Integer.MAX_VALUE);
+        TextView tMeta = compactRowCell(COMPACT_COL_DP[8], Gravity.END, UiKit.TEXT_SUB, 8.5f, Typeface.MONOSPACE, Integer.MAX_VALUE);
+
+        row.addView(tSsid);
+        row.addView(tBssid);
+        row.addView(tCh);
+        row.addView(tBw);
+        row.addView(tFreq);
+        row.addView(tBand);
+        row.addView(tRssi);
+        row.addView(tSec);
+        row.addView(tMeta);
+        wrapper.addView(row);
+
+        final ApRowHolder h = new ApRowHolder(wrapper, sep, row, tSsid, tBssid, tCh, tBw, tFreq, tBand, tRssi, tSec, tMeta);
+        row.setOnClickListener(v -> {
+            if (h.boundAp != null) showApDetailDialog(h.boundAp);
+        });
+        return h;
+    }
+
     private void bindApRow(ApRowHolder h, Models.WifiApInfo ap, int idx, boolean showSep) {
         h.boundAp = ap;
         h.wrapper.setVisibility(View.VISIBLE);
-        h.sep.setVisibility(showSep ? View.VISIBLE : View.INVISIBLE);
+        h.sep.setVisibility(showSep ? View.VISIBLE : (compactApList ? View.GONE : View.INVISIBLE));
         int bg = ap.isConnected ? 0xFF132A2E : ((idx % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
         h.row.setBackgroundColor(bg);
         h.row.setAlpha(ap.stale ? 0.55f : 1.0f);

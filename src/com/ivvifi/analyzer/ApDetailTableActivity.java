@@ -13,11 +13,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -37,7 +40,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -59,6 +64,15 @@ public class ApDetailTableActivity extends Activity {
     private static final String KEY_COL_ORDER = "order_v1";
     private static final String KEY_COL_HIDDEN = "hidden_v1";
     private static final String KEY_ORIENT_MODE = "orient_v1";
+    private static final String KEY_ROW_SPACING = "row_spacing_v1";
+    private static final String KEY_COL_WIDTHS = "col_widths_v1";
+
+    public static final int DEFAULT_ROW_SPACING_DP = 4;
+    public static final int MIN_ROW_SPACING_DP = 0;
+    public static final int MAX_ROW_SPACING_DP = 14;
+    public static final int MIN_COL_WIDTH_DP = 32;
+    public static final int MAX_COL_WIDTH_DP = 260;
+    private static final int COL_WIDTH_STEP_DP = 6;
 
     private static final int ORIENT_AUTO = 0;
     private static final int ORIENT_PORTRAIT = 1;
@@ -96,15 +110,15 @@ public class ApDetailTableActivity extends Activity {
             "MAC 组", "信号波动", "检出次数", "信道范围", "检出率", "BSS 着色", "IE 统计", "诊断提示"
     };
 
-    private static final int[] COL_WIDTH_DP = {
-            132, 126, 114, 108, 108, 104,
-            66, 66,
-            52, 58, 64, 78, 76, 60, 92,
-            56, 72, 72, 92, 92,
-            126, 118, 108,
-            104, 104, 76, 68, 66,
-            94, 92, 112, 114, 84,
-            62, 96, 64, 72, 60, 70, 86, 128
+    static final int[] COL_WIDTH_DP = {
+            124, 114, 104, 96, 92, 96,
+            60, 54,
+            44, 48, 54, 64, 66, 58, 74,
+            48, 64, 64, 76, 78,
+            116, 104, 96,
+            96, 92, 68, 58, 56,
+            86, 82, 96, 98, 74,
+            50, 84, 56, 60, 50, 64, 76, 120
     };
 
     private static final int[] COL_GRAVITY = {
@@ -148,6 +162,8 @@ public class ApDetailTableActivity extends Activity {
     private final List<Integer> colOrder = new ArrayList<>();
     private final Set<Integer> hiddenCols = new HashSet<>();
     private final List<Integer> visibleCols = new ArrayList<>();
+    private final Map<Integer, Integer> colWidthOverrides = new LinkedHashMap<>();
+    private int rowSpacingDp = DEFAULT_ROW_SPACING_DP;
     private int orientMode = ORIENT_AUTO;
     private String selectedBssid = "";
     private int macFmt = ApLiveStore.MAC_FMT_COLON;
@@ -188,9 +204,12 @@ public class ApDetailTableActivity extends Activity {
     private EditText filterEdit;
     private final Button[] secFilterBtns = new Button[4];
     private final Button[] rssiFilterBtns = new Button[3];
+    private HorizontalScrollView tableHsv;
     private LinearLayout headerRow;
     private View headerDivider;
     private FrameLayout bodyFrame;
+    private HeaderDragReorderController headerDragCtrl;
+    private boolean headerInteracting = false;
     private ListView listView;
     private ApTableAdapter tableAdapter;
     private TextView emptyTv;
@@ -279,6 +298,7 @@ public class ApDetailTableActivity extends Activity {
         super.onPause();
         ApLiveStore.setDetailTableVisible(false);
         mainHandler.removeCallbacks(pollTask);
+        if (headerDragCtrl != null) headerDragCtrl.cancel();
     }
 
     @Override
@@ -293,6 +313,9 @@ public class ApDetailTableActivity extends Activity {
         hiddenCols.clear();
         SharedPreferences sp = getSharedPreferences(PREF_COLS, Context.MODE_PRIVATE);
         orientMode = sp.getInt(KEY_ORIENT_MODE, ORIENT_AUTO);
+        rowSpacingDp = clampRowSpacingDp(sp.getInt(KEY_ROW_SPACING, DEFAULT_ROW_SPACING_DP));
+        colWidthOverrides.clear();
+        colWidthOverrides.putAll(parseColWidths(sp.getString(KEY_COL_WIDTHS, "")));
         String savedOrder = sp.getString(KEY_COL_ORDER, "");
         String savedHidden = sp.getString(KEY_COL_HIDDEN, "");
 
@@ -338,6 +361,8 @@ public class ApDetailTableActivity extends Activity {
         }
         getSharedPreferences(PREF_COLS, Context.MODE_PRIVATE).edit()
                 .putInt(KEY_ORIENT_MODE, orientMode)
+                .putInt(KEY_ROW_SPACING, rowSpacingDp)
+                .putString(KEY_COL_WIDTHS, serializeColWidths(colWidthOverrides))
                 .putString(KEY_COL_ORDER, ord.toString())
                 .putString(KEY_COL_HIDDEN, hid.toString())
                 .apply();
@@ -369,6 +394,57 @@ public class ApDetailTableActivity extends Activity {
             if (COL_KEYS[i].equals(key)) return i;
         }
         return -1;
+    }
+
+    public static int clampRowSpacingDp(int dp) {
+        return Math.max(MIN_ROW_SPACING_DP, Math.min(MAX_ROW_SPACING_DP, dp));
+    }
+
+    public static int clampColWidthDp(int dp) {
+        return Math.max(MIN_COL_WIDTH_DP, Math.min(MAX_COL_WIDTH_DP, dp));
+    }
+
+    public static int getDefaultColWidthDp(int colIdx) {
+        if (colIdx < 0 || colIdx >= COL_WIDTH_DP.length) return 72;
+        return COL_WIDTH_DP[colIdx];
+    }
+
+    public static int getEffectiveColWidthDp(int colIdx, Map<Integer, Integer> overrides) {
+        if (overrides != null) {
+            Integer custom = overrides.get(colIdx);
+            if (custom != null) return clampColWidthDp(custom);
+        }
+        return getDefaultColWidthDp(colIdx);
+    }
+
+    public static String serializeColWidths(Map<Integer, Integer> overrides) {
+        if (overrides == null || overrides.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<Integer, Integer> e : overrides.entrySet()) {
+            int idx = e.getKey() != null ? e.getKey() : -1;
+            int w = e.getValue() != null ? clampColWidthDp(e.getValue()) : -1;
+            if (idx >= 0 && idx < COL_KEYS.length && w > 0 && w != COL_WIDTH_DP[idx]) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(COL_KEYS[idx]).append(':').append(w);
+            }
+        }
+        return sb.toString();
+    }
+
+    public static Map<Integer, Integer> parseColWidths(String raw) {
+        Map<Integer, Integer> out = new LinkedHashMap<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String part : raw.split(",")) {
+            int sep = part.indexOf(':');
+            if (sep <= 0 || sep >= part.length() - 1) continue;
+            int idx = findColIndex(part.substring(0, sep).trim());
+            if (idx < 0) continue;
+            try {
+                int w = clampColWidthDp(Integer.parseInt(part.substring(sep + 1).trim()));
+                if (w != COL_WIDTH_DP[idx]) out.put(idx, w);
+            } catch (NumberFormatException ignored) {}
+        }
+        return out;
     }
 
     private View buildContentView() {
@@ -500,18 +576,25 @@ public class ApDetailTableActivity extends Activity {
         root.addView(filterPanel);
 
         // Sticky header + vertical ScrollView inside synchronized HorizontalScrollView
-        HorizontalScrollView tableHsv = new HorizontalScrollView(this);
+        tableHsv = new HorizontalScrollView(this);
         tableHsv.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         tableHsv.setFillViewport(true);
 
         LinearLayout tableWrap = new LinearLayout(this);
         tableWrap.setOrientation(LinearLayout.VERTICAL);
+        tableWrap.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setBaselineAligned(false);
         headerRow.setBackgroundColor(UiKit.BG_ELEVATED);
+        headerRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, computeHeaderHeightPx()));
         tableWrap.addView(headerRow);
+        headerDragCtrl = new HeaderDragReorderController();
 
         headerDivider = new View(this);
         headerDivider.setBackgroundColor(UiKit.BORDER_COLOR);
@@ -558,22 +641,93 @@ public class ApDetailTableActivity extends Activity {
     }
 
     private void updateMetaText(int count) {
-        if (metaTv == null) return;
+        if (metaTv == null || headerInteracting) return;
         String suffix = ApLiveStore.isPaused() ? "已暂停" : lastRefreshStr;
         metaTv.setText(count + " · " + suffix);
+    }
+
+    private static void triggerHaptic(View v, int constant) {
+        if (v == null) return;
+        try {
+            v.performHapticFeedback(constant);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void moveVisibleColumn(List<Integer> colOrder, List<Integer> visibleCols,
+                                         int fromVisIdx, int toVisIdx) {
+        if (colOrder == null || visibleCols == null) return;
+        int n = visibleCols.size();
+        if (fromVisIdx < 0 || fromVisIdx >= n || toVisIdx < 0 || toVisIdx >= n || fromVisIdx == toVisIdx) {
+            return;
+        }
+        int movedCol = visibleCols.get(fromVisIdx);
+        int targetCol = visibleCols.get(toVisIdx);
+        visibleCols.remove(fromVisIdx);
+        visibleCols.add(toVisIdx, movedCol);
+
+        int fromOrd = colOrder.indexOf(movedCol);
+        if (fromOrd < 0) return;
+        colOrder.remove(fromOrd);
+        int targetOrd = colOrder.indexOf(targetCol);
+        if (targetOrd < 0) {
+            colOrder.add(movedCol);
+            return;
+        }
+        int insertOrd = (toVisIdx < fromVisIdx) ? targetOrd : (targetOrd + 1);
+        if (insertOrd < 0) insertOrd = 0;
+        if (insertOrd > colOrder.size()) insertOrd = colOrder.size();
+        colOrder.add(insertOrd, movedCol);
+    }
+
+    private int computeVisibleTableWidthPxWithOverride(int overrideColIdx, int overrideDp) {
+        int total = 0;
+        for (int colIdx : visibleCols) {
+            int dpVal = (colIdx == overrideColIdx) ? overrideDp : getEffectiveColWidthDp(colIdx, colWidthOverrides);
+            total += UiKit.dp(this, dpVal);
+        }
+        return Math.max(total, UiKit.dp(this, 120));
+    }
+
+    private void applyLiveColumnWidth(int visPos, int newWidthPx) {
+        if (listView == null || visPos < 0) return;
+        int childCount = listView.getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            View child = listView.getChildAt(i);
+            if (child != null && child.getTag() instanceof DetailRowHolder) {
+                DetailRowHolder h = (DetailRowHolder) child.getTag();
+                if (h.colsVersion == colsVersion && visPos < h.cells.length) {
+                    ViewGroup.LayoutParams lp = h.cells[visPos].getLayoutParams();
+                    if (lp != null && lp.width != newWidthPx) {
+                        lp.width = newWidthPx;
+                        h.cells[visPos].setLayoutParams(lp);
+                    }
+                }
+            }
+        }
     }
 
     private int computeVisibleTableWidthPx() {
         int total = 0;
         for (int colIdx : visibleCols) {
-            total += UiKit.dp(this, COL_WIDTH_DP[colIdx]);
+            total += UiKit.dp(this, getEffectiveColWidthDp(colIdx, colWidthOverrides));
         }
         return Math.max(total, UiKit.dp(this, 120));
     }
 
+    public static int computeHeaderHeightDp(int rowSpacingDp, float fontScale) {
+        float fs = Math.max(1f, Math.min(2f, fontScale));
+        int twoLineDp = Math.round(24f * fs);
+        return twoLineDp + Math.max(2, clampRowSpacingDp(rowSpacingDp)) * 2;
+    }
+
+    private int computeHeaderHeightPx() {
+        float fs = getResources().getConfiguration().fontScale;
+        return UiKit.dp(this, computeHeaderHeightDp(rowSpacingDp, fs));
+    }
+
     private void syncTableWidth(int totalW) {
         if (headerRow != null) {
-            headerRow.setLayoutParams(new LinearLayout.LayoutParams(totalW, ViewGroup.LayoutParams.WRAP_CONTENT));
+            headerRow.setLayoutParams(new LinearLayout.LayoutParams(totalW, computeHeaderHeightPx()));
         }
         if (headerDivider != null) {
             headerDivider.setLayoutParams(new LinearLayout.LayoutParams(totalW, UiKit.dp(this, 1)));
@@ -585,11 +739,22 @@ public class ApDetailTableActivity extends Activity {
 
     private void rebuildHeader() {
         if (headerRow == null) return;
+        if (headerDragCtrl != null) headerDragCtrl.cancel();
         headerRow.removeAllViews();
-        int cellPadH = UiKit.dp(this, 6);
-        int cellPadV = UiKit.dp(this, 7);
+        final float density = Math.max(1f, getResources().getDisplayMetrics().density);
+        final int cellPadH = UiKit.dp(this, 5);
+        final int handleW = UiKit.dp(this, 12);
+        final int divW = Math.max(1, UiKit.dp(this, 1));
+        final int divActiveW = Math.max(2, UiKit.dp(this, 2));
+        final int divMarginV = UiKit.dp(this, 5);
+
         for (final int colIdx : visibleCols) {
-            TextView tv = new TextView(this);
+            final FrameLayout cellWrap = new FrameLayout(this);
+            cellWrap.setLayoutParams(new LinearLayout.LayoutParams(
+                    UiKit.dp(this, getEffectiveColWidthDp(colIdx, colWidthOverrides)),
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+
+            final TextView tv = new TextView(this);
             String title = COL_HEADERS[colIdx];
             if (colIdx == colSortIdx) {
                 title = title + (colSortAsc ? " ▲" : " ▼");
@@ -598,26 +763,355 @@ public class ApDetailTableActivity extends Activity {
             tv.setTextColor(colIdx == colSortIdx ? UiKit.ACCENT_GREEN : UiKit.ACCENT_CYAN);
             tv.setTextSize(10f);
             tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            tv.setIncludeFontPadding(false);
             tv.setGravity(COL_GRAVITY[colIdx] | Gravity.CENTER_VERTICAL);
-            tv.setSingleLine(true);
+            tv.setMaxLines(2);
             tv.setEllipsize(TextUtils.TruncateAt.END);
-            tv.setPadding(cellPadH, cellPadV, cellPadH, cellPadV);
-            tv.setLayoutParams(new LinearLayout.LayoutParams(
-                    UiKit.dp(this, COL_WIDTH_DP[colIdx]), ViewGroup.LayoutParams.WRAP_CONTENT));
-            tv.setOnClickListener(v -> {
-                if (colSortIdx == colIdx) {
-                    colSortAsc = !colSortAsc;
-                } else {
-                    colSortIdx = colIdx;
-                    colSortAsc = defaultSortAscForColumn(colIdx);
+            tv.setPadding(cellPadH, 0, cellPadH + UiKit.dp(this, 4), 0);
+            tv.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            cellWrap.addView(tv);
+
+            final FrameLayout resizeHandle = new FrameLayout(this);
+            resizeHandle.setLayoutParams(new FrameLayout.LayoutParams(
+                    handleW, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END));
+            final View divider = new View(this);
+            divider.setBackgroundColor(0x55334155);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                    divW, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END);
+            dlp.topMargin = divMarginV;
+            dlp.bottomMargin = divMarginV;
+            divider.setLayoutParams(dlp);
+            resizeHandle.addView(divider);
+            cellWrap.addView(resizeHandle);
+
+            if (headerDragCtrl != null) {
+                headerDragCtrl.attachHeaderTitle(cellWrap, tv, colIdx);
+            }
+
+            final float[] downX = {0f};
+            final int[] startDp = {0};
+            final int[] curDp = {0};
+            final boolean[] hitLimit = {false};
+            resizeHandle.setOnTouchListener((v, ev) -> {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        if (headerDragCtrl != null) headerDragCtrl.cancel();
+                        headerInteracting = true;
+                        if (tableHsv != null) tableHsv.requestDisallowInterceptTouchEvent(true);
+                        downX[0] = ev.getRawX();
+                        startDp[0] = getEffectiveColWidthDp(colIdx, colWidthOverrides);
+                        curDp[0] = startDp[0];
+                        hitLimit[0] = false;
+                        divider.setBackgroundColor(UiKit.ACCENT_CYAN);
+                        FrameLayout.LayoutParams adlp = (FrameLayout.LayoutParams) divider.getLayoutParams();
+                        adlp.width = divActiveW;
+                        adlp.topMargin = 0;
+                        adlp.bottomMargin = 0;
+                        divider.setLayoutParams(adlp);
+                        triggerHaptic(resizeHandle, HapticFeedbackConstants.VIRTUAL_KEY);
+                        if (metaTv != null) {
+                            metaTv.setText("调列宽 · " + COL_HEADERS[colIdx] + ": " + curDp[0] + " dp");
+                        }
+                        return true;
+
+                    case MotionEvent.ACTION_MOVE:
+                        int deltaDp = Math.round((ev.getRawX() - downX[0]) / density);
+                        int nextDp = clampColWidthDp(startDp[0] + deltaDp);
+                        if (nextDp != curDp[0]) {
+                            boolean atLimit = (nextDp == MIN_COL_WIDTH_DP || nextDp == MAX_COL_WIDTH_DP);
+                            if (atLimit && !hitLimit[0]) {
+                                triggerHaptic(resizeHandle, HapticFeedbackConstants.CLOCK_TICK);
+                                hitLimit[0] = true;
+                            } else if (!atLimit) {
+                                hitLimit[0] = false;
+                            }
+                            curDp[0] = nextDp;
+                            int newPx = UiKit.dp(ApDetailTableActivity.this, nextDp);
+                            ViewGroup.LayoutParams wlp = cellWrap.getLayoutParams();
+                            if (wlp != null) {
+                                wlp.width = newPx;
+                                cellWrap.setLayoutParams(wlp);
+                            }
+                            int visPos = headerRow.indexOfChild(cellWrap);
+                            applyLiveColumnWidth(visPos, newPx);
+                            syncTableWidth(computeVisibleTableWidthPxWithOverride(colIdx, nextDp));
+                            if (metaTv != null) {
+                                metaTv.setText("调列宽 · " + COL_HEADERS[colIdx] + ": " + nextDp + " dp");
+                            }
+                        }
+                        return true;
+
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (tableHsv != null) tableHsv.requestDisallowInterceptTouchEvent(false);
+                        divider.setBackgroundColor(0x55334155);
+                        FrameLayout.LayoutParams rdlp = (FrameLayout.LayoutParams) divider.getLayoutParams();
+                        rdlp.width = divW;
+                        rdlp.topMargin = divMarginV;
+                        rdlp.bottomMargin = divMarginV;
+                        divider.setLayoutParams(rdlp);
+                        headerInteracting = false;
+                        if (curDp[0] != startDp[0]) {
+                            if (curDp[0] == COL_WIDTH_DP[colIdx]) {
+                                colWidthOverrides.remove(colIdx);
+                            } else {
+                                colWidthOverrides.put(colIdx, curDp[0]);
+                            }
+                            savePrefs();
+                            colsVersion++;
+                            if (tableAdapter != null) tableAdapter.notifyDataSetChanged();
+                            triggerHaptic(resizeHandle, HapticFeedbackConstants.VIRTUAL_KEY);
+                        }
+                        updateMetaText(Math.max(0, lastRenderedCount));
+                        return true;
+
+                    default:
+                        return false;
                 }
-                updateSortButtons();
-                rebuildHeader();
-                renderRows();
             });
-            headerRow.addView(tv);
+
+            headerRow.addView(cellWrap);
         }
         syncTableWidth(computeVisibleTableWidthPx());
+    }
+
+    private void onHeaderSortClicked(int colIdx) {
+        if (colSortIdx == colIdx) {
+            colSortAsc = !colSortAsc;
+        } else {
+            colSortIdx = colIdx;
+            colSortAsc = defaultSortAscForColumn(colIdx);
+        }
+        updateSortButtons();
+        rebuildHeader();
+        renderRows();
+    }
+
+    private final class HeaderDragReorderController {
+        private static final long LONG_PRESS_MS = 320L;
+        private final int touchSlop;
+        private final int edgeZonePx;
+        private final int scrollStepPx;
+
+        private View pendingCell;
+        private int pendingColIdx = -1;
+        private float downRawX;
+        private float downRawY;
+        private boolean movedBeforeTrigger = false;
+
+        private View dragCell;
+        private int dragColIdx = -1;
+        private int startVisIdx = -1;
+        private int curVisIdx = -1;
+        private float anchorRawX;
+        private float lastRawX;
+        private int autoScrollDir = 0;
+
+        private final Runnable longPressTask = () -> {
+            if (pendingCell == null || movedBeforeTrigger || headerRow == null) return;
+            int idx = headerRow.indexOfChild(pendingCell);
+            if (idx < 0 || idx >= visibleCols.size()) return;
+            dragCell = pendingCell;
+            dragColIdx = pendingColIdx;
+            startVisIdx = idx;
+            curVisIdx = idx;
+            anchorRawX = lastRawX;
+            headerInteracting = true;
+            if (tableHsv != null) tableHsv.requestDisallowInterceptTouchEvent(true);
+            dragCell.setBackground(UiKit.roundedBg(ApDetailTableActivity.this, 0xFF1E3A5F, UiKit.ACCENT_CYAN, 4));
+            dragCell.setAlpha(0.92f);
+            if (Build.VERSION.SDK_INT >= 21) dragCell.setTranslationZ(UiKit.dp(ApDetailTableActivity.this, 6));
+            triggerHaptic(dragCell, HapticFeedbackConstants.LONG_PRESS);
+            if (metaTv != null) {
+                metaTv.setText("调列序 · " + COL_HEADERS[dragColIdx] + " (第 " + (curVisIdx + 1) + " 列)");
+            }
+        };
+
+        private final Runnable autoScrollTask = new Runnable() {
+            @Override
+            public void run() {
+                if (dragCell == null || autoScrollDir == 0 || tableHsv == null) return;
+                int beforeX = tableHsv.getScrollX();
+                tableHsv.scrollBy(autoScrollDir * scrollStepPx, 0);
+                int deltaScroll = tableHsv.getScrollX() - beforeX;
+                if (deltaScroll != 0) {
+                    anchorRawX -= deltaScroll;
+                    updateDragPosition(lastRawX);
+                }
+                mainHandler.postDelayed(this, 16L);
+            }
+        };
+
+        HeaderDragReorderController() {
+            this.touchSlop = ViewConfiguration.get(ApDetailTableActivity.this).getScaledTouchSlop();
+            this.edgeZonePx = UiKit.dp(ApDetailTableActivity.this, 40);
+            this.scrollStepPx = UiKit.dp(ApDetailTableActivity.this, 8);
+        }
+
+        void attachHeaderTitle(final View cellWrap, final TextView titleTv, final int colIdx) {
+            titleTv.setOnTouchListener((v, ev) -> onTitleTouch(cellWrap, colIdx, ev));
+        }
+
+        private boolean onTitleTouch(View cellWrap, int colIdx, MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    cancel();
+                    pendingCell = cellWrap;
+                    pendingColIdx = colIdx;
+                    downRawX = ev.getRawX();
+                    downRawY = ev.getRawY();
+                    lastRawX = downRawX;
+                    movedBeforeTrigger = false;
+                    mainHandler.postDelayed(longPressTask, LONG_PRESS_MS);
+                    return true;
+
+                case MotionEvent.ACTION_MOVE:
+                    lastRawX = ev.getRawX();
+                    if (dragCell != null) {
+                        updateDragPosition(lastRawX);
+                        updateAutoScroll(lastRawX);
+                        return true;
+                    }
+                    if (!movedBeforeTrigger) {
+                        float dx = Math.abs(ev.getRawX() - downRawX);
+                        float dy = Math.abs(ev.getRawY() - downRawY);
+                        if (dx > touchSlop || dy > touchSlop) {
+                            movedBeforeTrigger = true;
+                            mainHandler.removeCallbacks(longPressTask);
+                        }
+                    }
+                    return false;
+
+                case MotionEvent.ACTION_UP:
+                    mainHandler.removeCallbacks(longPressTask);
+                    if (dragCell != null) {
+                        finishDrag(true);
+                        return true;
+                    }
+                    boolean wasTap = (!movedBeforeTrigger && pendingCell == cellWrap);
+                    pendingCell = null;
+                    pendingColIdx = -1;
+                    if (wasTap) {
+                        onHeaderSortClicked(colIdx);
+                    }
+                    return true;
+
+                case MotionEvent.ACTION_CANCEL:
+                    mainHandler.removeCallbacks(longPressTask);
+                    if (dragCell != null) {
+                        finishDrag(true);
+                    } else {
+                        pendingCell = null;
+                        pendingColIdx = -1;
+                    }
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        private void updateDragPosition(float rawX) {
+            View dv = dragCell;
+            if (dv == null || headerRow == null) return;
+            float dx = rawX - anchorRawX;
+            dv.setTranslationX(dx);
+            float centerX = dv.getLeft() + dx + dv.getWidth() * 0.5f;
+
+            if (curVisIdx > 0) {
+                View prev = headerRow.getChildAt(curVisIdx - 1);
+                if (prev != null && prev.getWidth() > 0 && centerX < prev.getLeft() + prev.getWidth() * 0.5f) {
+                    int w = prev.getWidth();
+                    swapWithNeighbor(curVisIdx, curVisIdx - 1);
+                    curVisIdx--;
+                    anchorRawX -= w;
+                    dv.setTranslationX(rawX - anchorRawX);
+                    return;
+                }
+            }
+            if (curVisIdx < headerRow.getChildCount() - 1) {
+                View next = headerRow.getChildAt(curVisIdx + 1);
+                if (next != null && next.getWidth() > 0 && centerX > next.getLeft() + next.getWidth() * 0.5f) {
+                    int w = next.getWidth();
+                    swapWithNeighbor(curVisIdx, curVisIdx + 1);
+                    curVisIdx++;
+                    anchorRawX += w;
+                    dv.setTranslationX(rawX - anchorRawX);
+                }
+            }
+        }
+
+        private void swapWithNeighbor(int fromIdx, int toIdx) {
+            if (headerRow == null) return;
+            View sibling = headerRow.getChildAt(toIdx);
+            if (sibling == null) return;
+            headerRow.removeView(sibling);
+            headerRow.addView(sibling, fromIdx);
+            moveVisibleColumn(colOrder, visibleCols, fromIdx, toIdx);
+            triggerHaptic(dragCell, HapticFeedbackConstants.CLOCK_TICK);
+            if (metaTv != null && dragColIdx >= 0) {
+                metaTv.setText("调列序 · " + COL_HEADERS[dragColIdx] + " → 第 " + (toIdx + 1) + " 列");
+            }
+        }
+
+        private void updateAutoScroll(float rawX) {
+            if (tableHsv == null) return;
+            int[] loc = new int[2];
+            tableHsv.getLocationOnScreen(loc);
+            int leftEdge = loc[0] + edgeZonePx;
+            int rightEdge = loc[0] + tableHsv.getWidth() - edgeZonePx;
+            int newDir = 0;
+            if (rawX < leftEdge) newDir = -1;
+            else if (rawX > rightEdge) newDir = 1;
+            if (newDir != autoScrollDir) {
+                autoScrollDir = newDir;
+                mainHandler.removeCallbacks(autoScrollTask);
+                if (autoScrollDir != 0) {
+                    mainHandler.post(autoScrollTask);
+                }
+            }
+        }
+
+        private void finishDrag(boolean commit) {
+            mainHandler.removeCallbacks(longPressTask);
+            mainHandler.removeCallbacks(autoScrollTask);
+            autoScrollDir = 0;
+            View dv = dragCell;
+            boolean changed = (commit && dv != null && curVisIdx != startVisIdx);
+            dragCell = null;
+            pendingCell = null;
+            pendingColIdx = -1;
+            dragColIdx = -1;
+            headerInteracting = false;
+            if (tableHsv != null) tableHsv.requestDisallowInterceptTouchEvent(false);
+            if (dv != null) {
+                dv.setTranslationX(0f);
+                dv.setAlpha(1f);
+                if (Build.VERSION.SDK_INT >= 21) dv.setTranslationZ(0f);
+                dv.setBackground(null);
+            }
+            if (changed) {
+                savePrefs();
+                triggerHaptic(headerRow, HapticFeedbackConstants.VIRTUAL_KEY);
+                rebuildHeader();
+                colsVersion++;
+                if (tableAdapter != null) tableAdapter.notifyDataSetChanged();
+            }
+            updateMetaText(Math.max(0, lastRenderedCount));
+        }
+
+        void cancel() {
+            if (dragCell != null) {
+                finishDrag(true);
+            } else {
+                mainHandler.removeCallbacks(longPressTask);
+                mainHandler.removeCallbacks(autoScrollTask);
+                pendingCell = null;
+                pendingColIdx = -1;
+                autoScrollDir = 0;
+            }
+        }
     }
 
     private void resetRowPool() {
@@ -630,6 +1124,8 @@ public class ApDetailTableActivity extends Activity {
     private void showSettingsDialog() {
         final List<Integer> draftOrder = new ArrayList<>(colOrder);
         final Set<Integer> draftHidden = new HashSet<>(hiddenCols);
+        final Map<Integer, Integer> draftWidths = new LinkedHashMap<>(colWidthOverrides);
+        final int[] draftRowSpacing = {rowSpacingDp};
         final int[] draftOrient = {orientMode};
         final int[] draftScanSec = {ApLiveStore.getScanIntervalSec(this)};
         final int[] draftMacFmt = {macFmt};
@@ -768,8 +1264,54 @@ public class ApDetailTableActivity extends Activity {
             container.addView(throttleNote);
         }
 
+        TextView rowSpTitle = new TextView(this);
+        rowSpTitle.setText("行间距（全部行）");
+        rowSpTitle.setTextColor(UiKit.ACCENT_CYAN);
+        rowSpTitle.setTextSize(11.5f);
+        rowSpTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        rowSpTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        container.addView(rowSpTitle);
+
+        HorizontalScrollView rowSpHsv = new HorizontalScrollView(this);
+        rowSpHsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout rowSpRow = new LinearLayout(this);
+        rowSpRow.setOrientation(LinearLayout.HORIZONTAL);
+        rowSpRow.setGravity(Gravity.CENTER_VERTICAL);
+        rowSpRow.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        final Button bSpMinus = UiKit.chipButton(this, "−", false);
+        final TextView tvSpVal = new TextView(this);
+        tvSpVal.setTextColor(UiKit.ACCENT_CYAN);
+        tvSpVal.setTextSize(11.5f);
+        tvSpVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        tvSpVal.setPadding(UiKit.dp(this, 6), 0, UiKit.dp(this, 6), 0);
+        final Button bSpPlus = UiKit.chipButton(this, "+", false);
+        final int[] spPresets = {0, 2, 4, 8};
+        final String[] spLabels = {"极限", "紧凑", "标准", "宽松"};
+        final Button[] spPresetBtns = new Button[spPresets.length];
+        final Runnable refreshRowSpUi = () -> {
+            tvSpVal.setText(draftRowSpacing[0] + "dp");
+            for (int i = 0; i < spPresets.length; i++) {
+                styleToggleBtn(spPresetBtns[i], draftRowSpacing[0] == spPresets[i], UiKit.ACCENT_CYAN);
+            }
+        };
+        bSpMinus.setOnClickListener(v -> { draftRowSpacing[0] = clampRowSpacingDp(draftRowSpacing[0] - 1); refreshRowSpUi.run(); });
+        bSpPlus.setOnClickListener(v -> { draftRowSpacing[0] = clampRowSpacingDp(draftRowSpacing[0] + 1); refreshRowSpUi.run(); });
+        rowSpRow.addView(bSpMinus);
+        rowSpRow.addView(tvSpVal);
+        rowSpRow.addView(bSpPlus);
+        for (int i = 0; i < spPresets.length; i++) {
+            final int spVal = spPresets[i];
+            Button pb = UiKit.chipButton(this, spLabels[i], false);
+            pb.setOnClickListener(v -> { draftRowSpacing[0] = spVal; refreshRowSpUi.run(); });
+            spPresetBtns[i] = pb;
+            rowSpRow.addView(pb);
+        }
+        refreshRowSpUi.run();
+        rowSpHsv.addView(rowSpRow);
+        container.addView(rowSpHsv);
+
         TextView colTitle = new TextView(this);
-        colTitle.setText("显示列");
+        colTitle.setText("显示列与列宽（表头长按可拖拽换序，右边缘可拉调列宽）");
         colTitle.setTextColor(UiKit.ACCENT_CYAN);
         colTitle.setTextSize(11.5f);
         colTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -796,7 +1338,7 @@ public class ApDetailTableActivity extends Activity {
         final Runnable rebuildColList = () -> {
             listBox.removeAllViews();
             for (int pos = 0; pos < draftOrder.size(); pos++) {
-                listBox.addView(buildDraggableColRow(draftOrder.get(pos), pos, draftOrder, draftHidden, dragCtrl));
+                listBox.addView(buildDraggableColRow(draftOrder.get(pos), pos, draftOrder, draftHidden, draftWidths, dragCtrl));
             }
         };
         for (int pi = 0; pi < COL_PRESETS.length; pi++) {
@@ -817,6 +1359,8 @@ public class ApDetailTableActivity extends Activity {
                 .setView(container)
                 .setNeutralButton("恢复默认", (d, w) -> {
                     orientMode = ORIENT_AUTO;
+                    rowSpacingDp = DEFAULT_ROW_SPACING_DP;
+                    colWidthOverrides.clear();
                     ApLiveStore.setScanIntervalSec(this, ApLiveStore.DEFAULT_SCAN_INTERVAL_SEC);
                     colOrder.clear();
                     for (int i = 0; i < COL_KEYS.length; i++) colOrder.add(i);
@@ -832,6 +1376,9 @@ public class ApDetailTableActivity extends Activity {
                 .setPositiveButton("确定", (d, w) -> {
                     int prevSec = ApLiveStore.getScanIntervalSec(this);
                     orientMode = draftOrient[0];
+                    rowSpacingDp = clampRowSpacingDp(draftRowSpacing[0]);
+                    colWidthOverrides.clear();
+                    colWidthOverrides.putAll(draftWidths);
                     macFmt = draftMacFmt[0];
                     oledBlack = draftOled[0];
                     keepSel = draftKeepSel[0];
@@ -864,12 +1411,13 @@ public class ApDetailTableActivity extends Activity {
 
     private LinearLayout buildDraggableColRow(
             final int colIdx, int pos, final List<Integer> draftOrder,
-            final Set<Integer> draftHidden, final DragReorderController dragCtrl) {
+            final Set<Integer> draftHidden, final Map<Integer, Integer> draftWidths,
+            final DragReorderController dragCtrl) {
         final LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.HORIZONTAL);
         item.setGravity(Gravity.CENTER_VERTICAL);
         item.setBackgroundColor((pos % 2 == 0) ? 0xFF162033 : 0xFF1B273C);
-        item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 3), UiKit.dp(this, 4), UiKit.dp(this, 3));
+        item.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 2), UiKit.dp(this, 2), UiKit.dp(this, 2));
 
         CheckBox cb = new CheckBox(this);
         cb.setChecked(!draftHidden.contains(colIdx));
@@ -890,16 +1438,89 @@ public class ApDetailTableActivity extends Activity {
         TextView label = new TextView(this);
         label.setText(COL_HEADERS[colIdx]);
         label.setTextColor(UiKit.TEXT_PRIMARY);
-        label.setTextSize(12.5f);
+        label.setTextSize(12f);
+        label.setMaxLines(2);
         label.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         item.addView(label);
+
+        final TextView wMinus = new TextView(this);
+        wMinus.setText("−");
+        wMinus.setTextColor(UiKit.TEXT_PRIMARY);
+        wMinus.setTextSize(13f);
+        wMinus.setGravity(Gravity.CENTER);
+        wMinus.setBackground(UiKit.roundedBg(this, UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 4));
+        wMinus.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 26), UiKit.dp(this, 26)));
+
+        final TextView wVal = new TextView(this);
+        wVal.setTextSize(10f);
+        wVal.setTypeface(Typeface.MONOSPACE);
+        wVal.setGravity(Gravity.CENTER);
+        wVal.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 40), UiKit.dp(this, 26)));
+
+        final TextView wPlus = new TextView(this);
+        wPlus.setText("+");
+        wPlus.setTextColor(UiKit.TEXT_PRIMARY);
+        wPlus.setTextSize(13f);
+        wPlus.setGravity(Gravity.CENTER);
+        wPlus.setBackground(UiKit.roundedBg(this, UiKit.BG_ELEVATED, UiKit.BORDER_COLOR, 4));
+        wPlus.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 26), UiKit.dp(this, 26)));
+
+        final Runnable refreshW = () -> {
+            int eff = getEffectiveColWidthDp(colIdx, draftWidths);
+            boolean custom = draftWidths.containsKey(colIdx) && eff != COL_WIDTH_DP[colIdx];
+            wVal.setText(eff + "dp");
+            wVal.setTextColor(custom ? UiKit.ACCENT_CYAN : UiKit.TEXT_SUB);
+        };
+        refreshW.run();
+
+        wMinus.setOnClickListener(v -> {
+            int next = clampColWidthDp(getEffectiveColWidthDp(colIdx, draftWidths) - COL_WIDTH_STEP_DP);
+            if (next == COL_WIDTH_DP[colIdx]) draftWidths.remove(colIdx);
+            else draftWidths.put(colIdx, next);
+            refreshW.run();
+        });
+        wPlus.setOnClickListener(v -> {
+            int next = clampColWidthDp(getEffectiveColWidthDp(colIdx, draftWidths) + COL_WIDTH_STEP_DP);
+            if (next == COL_WIDTH_DP[colIdx]) draftWidths.remove(colIdx);
+            else draftWidths.put(colIdx, next);
+            refreshW.run();
+        });
+        wVal.setOnClickListener(v -> {
+            final EditText et = new EditText(this);
+            et.setInputType(InputType.TYPE_CLASS_NUMBER);
+            et.setText(String.valueOf(getEffectiveColWidthDp(colIdx, draftWidths)));
+            et.setSelection(et.getText().length());
+            int ep = UiKit.dp(this, 14);
+            et.setPadding(ep, ep, ep, ep);
+            new AlertDialog.Builder(this)
+                    .setTitle(COL_HEADERS[colIdx] + " 列宽 (" + MIN_COL_WIDTH_DP + "~" + MAX_COL_WIDTH_DP + " dp)")
+                    .setView(et)
+                    .setNeutralButton("默认 (" + COL_WIDTH_DP[colIdx] + "dp)", (d, w) -> {
+                        draftWidths.remove(colIdx);
+                        refreshW.run();
+                    })
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确定", (d, w) -> {
+                        try {
+                            int parsed = clampColWidthDp(Integer.parseInt(et.getText().toString().trim()));
+                            if (parsed == COL_WIDTH_DP[colIdx]) draftWidths.remove(colIdx);
+                            else draftWidths.put(colIdx, parsed);
+                            refreshW.run();
+                        } catch (NumberFormatException ignored) {}
+                    })
+                    .show();
+        });
+
+        item.addView(wMinus);
+        item.addView(wVal);
+        item.addView(wPlus);
 
         TextView handle = new TextView(this);
         handle.setText("≡");
         handle.setTextColor(UiKit.ACCENT_CYAN);
         handle.setTextSize(18f);
         handle.setGravity(Gravity.CENTER);
-        handle.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 44), UiKit.dp(this, 34)));
+        handle.setLayoutParams(new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 32)));
         handle.setOnTouchListener((v, ev) -> dragCtrl.onHandleTouch(item, ev));
         item.addView(handle);
 
@@ -962,6 +1583,7 @@ public class ApDetailTableActivity extends Activity {
                     row.setBackground(UiKit.roundedBg(ctx, 0xFF22334D, UiKit.ACCENT_CYAN, 4));
                     row.setAlpha(0.92f);
                     if (Build.VERSION.SDK_INT >= 21) row.setTranslationZ(UiKit.dp(ctx, 4));
+                    triggerHaptic(row, HapticFeedbackConstants.LONG_PRESS);
                     return true;
 
                 case MotionEvent.ACTION_MOVE:
@@ -993,6 +1615,7 @@ public class ApDetailTableActivity extends Activity {
                 if (prev != null && prev.getHeight() > 0 && centerY < prev.getTop() + prev.getHeight() * 0.5f) {
                     int h = prev.getHeight();
                     swapWithNeighbor(dragIndex, dragIndex - 1);
+                    triggerHaptic(dv, HapticFeedbackConstants.CLOCK_TICK);
                     dragIndex--;
                     startRawY -= h;
                     dv.setTranslationY(rawY - startRawY);
@@ -1004,6 +1627,7 @@ public class ApDetailTableActivity extends Activity {
                 if (next != null && next.getHeight() > 0 && centerY > next.getTop() + next.getHeight() * 0.5f) {
                     int h = next.getHeight();
                     swapWithNeighbor(dragIndex, dragIndex + 1);
+                    triggerHaptic(dv, HapticFeedbackConstants.CLOCK_TICK);
                     dragIndex++;
                     startRawY += h;
                     dv.setTranslationY(rawY - startRawY);
@@ -1238,21 +1862,23 @@ public class ApDetailTableActivity extends Activity {
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBaselineAligned(false);
         TextView[] cells = new TextView[visibleCols.size()];
-        int cellPadH = UiKit.dp(this, 6);
-        int cellPadV = UiKit.dp(this, 7);
+        int cellPadH = UiKit.dp(this, 5);
+        int cellPadV = (rowSpacingDp <= 0) ? 1 : UiKit.dp(this, rowSpacingDp);
         for (int i = 0; i < visibleCols.size(); i++) {
             int colIdx = visibleCols.get(i);
             TextView tv = new TextView(this);
             tv.setTextColor(UiKit.TEXT_PRIMARY);
             tv.setTextSize(10f);
             tv.setTypeface(Typeface.MONOSPACE);
+            tv.setIncludeFontPadding(false);
             tv.setGravity(COL_GRAVITY[colIdx] | Gravity.CENTER_VERTICAL);
-            tv.setSingleLine(true);
-            tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setMaxLines(Integer.MAX_VALUE);
             tv.setPadding(cellPadH, cellPadV, cellPadH, cellPadV);
             tv.setLayoutParams(new LinearLayout.LayoutParams(
-                    UiKit.dp(this, COL_WIDTH_DP[colIdx]), ViewGroup.LayoutParams.WRAP_CONTENT));
+                    UiKit.dp(this, getEffectiveColWidthDp(colIdx, colWidthOverrides)), ViewGroup.LayoutParams.WRAP_CONTENT));
             row.addView(tv);
             cells[i] = tv;
         }

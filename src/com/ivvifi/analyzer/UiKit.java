@@ -617,7 +617,8 @@ public final class UiKit {
 
         private final Context ctx;
         private final LinearLayout container;
-        private final int rowHeightPx;
+        private int rowHeightPx;
+        private boolean wrapRowHeight = false;
         private final int overscan;
         private final Adapter<T, H> adapter;
         private final View topSpacer;
@@ -670,6 +671,24 @@ public final class UiKit {
 
         public void syncViewportAsync() {
             container.post(() -> updateWindow(false));
+        }
+
+        public void reconfigure(int nextRowHeightPx, boolean wrapHeight) {
+            this.rowHeightPx = Math.max(1, nextRowHeightPx);
+            this.wrapRowHeight = wrapHeight;
+            for (int i = 0; i < pool.size(); i++) {
+                H h = pool.get(i);
+                adapter.unbindHolder(h);
+                View rv = adapter.getRootView(h);
+                container.removeView(rv);
+            }
+            pool.clear();
+            lastStart = -1;
+            lastEnd = -1;
+            lastCount = -1;
+            setSpacerHeight(topSpacer, true, 0);
+            setSpacerHeight(bottomSpacer, false, 0);
+            updateWindow(true);
         }
 
         public static int[] computeWindow(
@@ -755,8 +774,10 @@ public final class UiKit {
             while (pool.size() < needed) {
                 H h = adapter.createHolder(container);
                 View rv = adapter.getRootView(h);
+                rv.setMinimumHeight(wrapRowHeight ? 0 : rowHeightPx);
                 rv.setLayoutParams(new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, rowHeightPx));
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        wrapRowHeight ? ViewGroup.LayoutParams.WRAP_CONTENT : rowHeightPx));
                 pool.add(h);
                 container.addView(rv, Math.max(1, container.getChildCount() - 1));
             }
